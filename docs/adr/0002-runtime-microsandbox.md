@@ -5,7 +5,7 @@
 
 ## 背景
 
-候选:agents.nix(microsandbox 上验证过的模式)、omp-sbx(依赖闭源 Docker sbx 商业产品)、smolvm(Smolfile 声明式 + k8s RuntimeClass + checkpoint 跨 mac/linux 迁移)、microsandbox 本体。
+选 **microsandbox**(libkrun 系微 VM,macOS Apple Silicon 经 Hypervisor.framework,boot <100ms)。
 
 ## 决策
 

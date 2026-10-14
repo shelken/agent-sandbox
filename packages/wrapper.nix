@@ -9,11 +9,15 @@
   linuxPkgs,
   name,
   machine,
+  # agent CLI 来自 llm-agents.nix 上游 (aarch64-linux, 缓存替换), ADR 0011
+  omp,
+  pi,
+  codex,
 }:
 let
   lib = pkgs.lib;
 
-  tools = machine.tools linuxPkgs;
+  tools = machine.tools linuxPkgs ++ [ omp pi codex ];
 
   # VM 内入口: 设置 nix 工具 PATH 再 exec。
   entrypoint = pkgs.writeText "sb-entrypoint" ''

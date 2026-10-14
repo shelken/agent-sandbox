@@ -20,6 +20,7 @@
     mounts = [
       "\${HOME}/Code:/workspace"
       "\${HOME}/.omp:/root/.omp"
+      "\${HOME}/.agents/skills:/root/.agents/skills"
     ];
 
     # closure 工具集 (aarch64-linux 包), 打包为 VM 内 /nix/store 卷
