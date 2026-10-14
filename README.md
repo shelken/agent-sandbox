@@ -73,11 +73,20 @@ serve 是前台命令，需要常驻就放后台或单独终端。`ssh-config` �
 |---|---|---|
 | `image` | `ubuntu` | 基底 OCI 镜像 |
 | `cpus` / `memory` | 4 / 8G | VM 资源上限（所有 agent 共享） |
-| `mounts` | `~/Code:/workspace`、`~/.omp:/root/.omp` | 宿主 bind 挂载（支持 `${HOME}`） |
+| `mounts` | `~/Code:/workspace`、`~/.omp:/root/.omp`、`~/.agents/skills:/root/.agents/skills` | 宿主 bind 挂载（支持 `${HOME}`） |
 | `network` | `public` | `public` / `none` / `open` 或规则 attrset（白名单收紧用） |
-| `tools` | bash、coreutils、rg、fd、git、gh、jq、curl、mise | closure 工具集（aarch64-linux 包）；agent CLI 预置从这里扩展 |
+| `tools` | bash、coreutils、rg、fd、git、gh、jq、curl、mise、**omp** | closure 工具集（aarch64-linux 包） |
+| `provision` | （无） | 可选启动脚本，`sb up` 时 VM 内自动执行（nix 打不了的包走这里） |
 
 改完重建 wrapper 后，`down` + `rm` 再 `up` 才生效（msb 配置在 create 时固化，改 YAML 不影响已存在的沙箱）。
+
+### 给 VM 加工具
+
+按三层递退（ADR 0011）：
+
+1. **llm-agents.nix / nixpkgs 有 aarch64-linux 包且有缓存** → `tools` 列表加一行（omp 就是这么进的），零编译
+2. **有包但无缓存**（如 pi：version-check 等 drv 必须真编译）→ 需要 ssh builder 在线；等上游补缓存更省事
+3. **nix 完全没有**（闭源、binary 分发）→ `provision = ''mise install xxx''`，`sb up` 启动时 VM 内自动执行，无需手动
 
 收紧网络示例（白名单，精确匹配 host）：
 

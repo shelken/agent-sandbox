@@ -10,14 +10,13 @@
   name,
   machine,
   # agent CLI 来自 llm-agents.nix 上游 (aarch64-linux, 缓存替换), ADR 0011
+  # 引入逻辑见 docs/adr/0011: 有缓存的进 tools, 无缓存的走 provision
   omp,
-  pi,
-  codex,
 }:
 let
   lib = pkgs.lib;
 
-  tools = machine.tools linuxPkgs ++ [ omp pi codex ];
+  tools = machine.tools linuxPkgs ++ [ omp ];
 
   # VM 内入口: 设置 nix 工具 PATH 再 exec。
   entrypoint = pkgs.writeText "sb-entrypoint" ''
@@ -38,14 +37,20 @@ let
 
   # msb 沙箱配置: JSON 是合法 YAML, nix 直接生成
   # ${HOME} 由 msb 在加载时做环境替换
-  conf = pkgs.writeText "sb-${name}.yaml" (builtins.toJSON {
-    image = machine.image;
-    cpus = machine.cpus;
-    memory = machine.memory;
-    workdir = machine.workdir;
-    network = machine.network;
-    mounts = machine.mounts;
-  });
+  conf = pkgs.writeText "sb-${name}.yaml" (builtins.toJSON (
+    {
+      image = machine.image;
+      cpus = machine.cpus;
+      memory = machine.memory;
+      workdir = machine.workdir;
+      network = machine.network;
+      mounts = machine.mounts;
+    }
+    // lib.optionalAttrs (machine ? provision) {
+      # nix 打不了的包走这里: sb up 时在 VM 内自动执行 (mise install 等)
+      scripts = [ machine.provision ];
+    }
+  ));
 
   sbName = "sb-${name}";
   sessionDir = "\$HOME/.local/share/agent-sandbox/${sbName}";

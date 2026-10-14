@@ -19,7 +19,7 @@
             pkgs.lib.nameValuePair "sb-${name}" (
               import ./packages/wrapper.nix {
                 inherit pkgs linuxPkgs name machine;
-                inherit (llm-agents.packages.aarch64-linux) omp pi codex;
+                inherit (llm-agents.packages.aarch64-linux) omp;
               }
             ))
           machines;
