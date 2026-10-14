@@ -1,16 +1,16 @@
 # sb CLI: 一个机器一个 wrapper, 管理单个常驻沙箱 VM
 # 多 agent 进程 = 多次 sb exec / sb ssh 接入同一个 VM
 #
-# 平台策略: 所有本地构建的 derivation 都用 darwin pkgs;
-# aarch64-linux 工具包只作为 store path 输入(缓存替换, 不本地构建),
-# closure 拷贝后挂进 VM 的 /nix/store。
+# 工具与配置来源: 直接挂宿主 /nix/store (只读) + 宿主 nix-config 仓库。
+# 不再自建 closure —— stat-virt=relaxed 解决了 msb 读宿主 store 的权限问题,
+# 而 nix-config 的 Home Manager 软链 (~/.omp/agent/config.yml 等) 需要
+# store 内的 home-manager-files 与 nix-config 实文件同时可达才能解析。
 {
   pkgs, # native (aarch64-darwin)
   linuxPkgs,
   name,
   machine,
   # agent CLI 来自 llm-agents.nix 上游 (aarch64-linux, 缓存替换), ADR 0011
-  # 引入逻辑见 docs/adr/0011: 有缓存的进 tools, 无缓存的走 provision
   omp,
 }:
 let
@@ -18,20 +18,14 @@ let
 
   tools = machine.tools linuxPkgs ++ [ omp ];
 
-  # VM 内入口: 设置 nix 工具 PATH 再 exec。
+  # VM 内入口: 设置 nix 工具 PATH 再 exec
+  # 纯文本文件, 由 guest 的 bash 执行 (cmd_exec 显式用 bash 调用, 无需可执行位)
+  # 不用 msb --env (会干扰 secret 机制, 见 issue #1607 定稿)
   entrypoint = pkgs.writeText "sb-entrypoint" ''
-    #!/bin/bash
     export PATH="${lib.makeBinPath tools}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     export SSL_CERT_FILE="${linuxPkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
     exec "$@"
   '';
-  # darwin 构建(纯文本文件), shebang 用 guest ubuntu 的 /bin/bash。
-  # 不用 msb --env (会干扰 secret 机制, 见 issue #1607 定稿)
-
-  closure = import ./closure.nix {
-    inherit pkgs entrypoint;
-    roots = tools;
-  };
 
   entrypointGuest = "/nix/store/${builtins.baseNameOf entrypoint}";
 
@@ -53,7 +47,6 @@ let
   ));
 
   sbName = "sb-${name}";
-  sessionDir = "\$HOME/.local/share/agent-sandbox/${sbName}";
 in
 pkgs.writeShellScriptBin "sb-${name}" ''
   # msb 由 mise 在宿主机管理 (0.7.7+), wrapper 继承环境 PATH
@@ -61,9 +54,7 @@ pkgs.writeShellScriptBin "sb-${name}" ''
 
   SB_NAME="${sbName}"
   CONF="${conf}"
-  CLOSURE="${closure}"
   ENTRYPOINT="${entrypointGuest}"
-  SESSION_DIR="${sessionDir}"
 
   usage() {
     cat <<EOF
@@ -80,40 +71,27 @@ Commands:
   ssh-config         写入 ~/.ssh/config 条目 (配合 serve)
   status             查看状态
   down               停止 (磁盘保留)
-  rm                 销毁 VM 并清理本地数据
+  rm                 销毁 VM
 EOF
     exit "''${1:-0}"
   }
 
-  # closure 拷贝到用户目录: /nix/store root-owned 只读, msb virtiofs 读不了
-  setup_closure() {
-    if [ ! -d "$SESSION_DIR/closure" ]; then
-      echo "Setting up nix closure..."
-      mkdir -p "$SESSION_DIR/closure"
-      cp -a "$CLOSURE/nix/store/." "$SESSION_DIR/closure/"
-      chmod -R u+w "$SESSION_DIR/closure" 2>/dev/null || true
-    fi
-  }
-
   cmd_up() {
-    setup_closure
     if msb inspect "$SB_NAME" &>/dev/null; then
       msb start "$SB_NAME" 2>/dev/null || true
       echo "$SB_NAME already exists (started if it was stopped)."
     else
-      msb create --name "$SB_NAME" \
-        --conf "$CONF" \
-        --volume "$SESSION_DIR/closure:/nix/store"
+      msb create --name "$SB_NAME" --conf "$CONF"
       echo "$SB_NAME created and booted."
     fi
   }
 
   cmd_exec() {
-    exec msb exec "$SB_NAME" -- "$ENTRYPOINT" "$@"
+    exec msb exec "$SB_NAME" -- bash "$ENTRYPOINT" "$@"
   }
 
   cmd_shell() {
-    exec msb exec "$SB_NAME" -- "$ENTRYPOINT" bash
+    exec msb exec "$SB_NAME" -- bash "$ENTRYPOINT" bash
   }
 
   [ $# -lt 1 ] && usage 1
@@ -129,9 +107,8 @@ EOF
     ssh) exec msb ssh "$SB_NAME" "$@" ;;
     serve) exec msb ssh serve "$SB_NAME" "$@" ;;
     ssh-config)
-      # 幂等写入 ssh config
       if ! grep -q "Host $SB_NAME" ~/.ssh/config 2>/dev/null; then
-        printf '\nHost %s\n  HostName 127.00.0.1\n  Port 2222\n' "$SB_NAME" >> ~/.ssh/config
+        printf '\nHost %s\n  HostName 127.0.0.1\n  Port 2222\n' "$SB_NAME" >> ~/.ssh/config
         echo "Added Host $SB_NAME to ~/.ssh/config (需要先运行 serve)"
       else
         echo "~/.ssh/config 已有 Host $SB_NAME"
@@ -139,11 +116,7 @@ EOF
       ;;
     status) exec msb status "$SB_NAME" ;;
     down) exec msb stop "$SB_NAME" ;;
-    rm)
-      msb rm "$SB_NAME"
-      rm -rf "''${SESSION_DIR:?}"
-      echo "$SB_NAME removed."
-      ;;
+    rm) exec msb rm "$SB_NAME" ;;
     -h|--help|help) usage 0 ;;
     *) echo "Unknown command: $command" >&2; usage 1 ;;
   esac
