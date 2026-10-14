@@ -31,20 +31,20 @@ let
 
   # msb 沙箱配置: JSON 是合法 YAML, nix 直接生成
   # ${HOME} 由 msb 在加载时做环境替换
-  conf = pkgs.writeText "sb-${name}.yaml" (builtins.toJSON (
-    {
-      image = machine.image;
-      cpus = machine.cpus;
-      memory = machine.memory;
-      workdir = machine.workdir;
-      network = machine.network;
-      mounts = machine.mounts;
-    }
-    // lib.optionalAttrs (machine ? provision) {
-      # nix 打不了的包走这里: sb up 时在 VM 内自动执行 (mise install 等)
-      scripts = [ machine.provision ];
-    }
-  ));
+  # network 不写进 conf: 非空 allow 会切 deny-by-default 白名单, 公网 DNS 会断;
+  # profile 组合与规则走 CLI --net / --net-rule (见 cmd_up)
+  conf = pkgs.writeText "sb-${name}.yaml" (builtins.toJSON {
+    image = machine.image;
+    cpus = machine.cpus;
+    memory = machine.memory;
+    workdir = machine.workdir;
+    mounts = machine.mounts;
+  });
+
+  # provision 脚本: sb up 后 VM 内执行 (装插件、转发宿主服务等)。
+  # msb 的 conf scripts 只是安装成 /.msb/scripts 下的可执行文件, 不会自动跑,
+  # 所以由 wrapper 显式调用。
+  provisionFile = pkgs.writeText "sb-${name}-provision.sh" (machine.provision or "");
 
   sbName = "sb-${name}";
 in
@@ -55,7 +55,10 @@ pkgs.writeShellScriptBin "sb-${name}" ''
   SB_NAME="${sbName}"
   CONF="${conf}"
   ENTRYPOINT="${entrypointGuest}"
-
+  PROVISION="${provisionFile}"
+  # 网络: profile 组合 (逗号分隔) + 追加规则; 空则不含对应 flag
+  NET_PROFILES="${lib.concatStringsSep "," (machine.networkProfiles or [ "public" ])}"
+  NET_RULES="${lib.concatStringsSep "," (machine.netRules or [ ])}"
   usage() {
     cat <<EOF
 Usage: sb-${name} <command> [args...]
@@ -76,14 +79,30 @@ EOF
     exit "''${1:-0}"
   }
 
+  # 组装 msb create 的网络参数
+  net_args() {
+    [ -n "$NET_PROFILES" ] && printf -- '--net %s ' "$NET_PROFILES"
+    [ -n "$NET_RULES" ] && printf -- '--net-rule %s ' "$NET_RULES"
+  }
+
+  # provision: VM 内执行 wr 卡不住的初始化 (装插件、端口转发等)
+  run_provision() {
+    [ -s "$PROVISION" ] || return 0
+    echo "Running provision..."
+    # shellcheck disable=SC2046
+    msb exec "$SB_NAME" -- bash "$ENTRYPOINT" bash "$PROVISION"
+  }
+
   cmd_up() {
     if msb inspect "$SB_NAME" &>/dev/null; then
       msb start "$SB_NAME" 2>/dev/null || true
       echo "$SB_NAME already exists (started if it was stopped)."
     else
-      msb create --name "$SB_NAME" --conf "$CONF"
+      # shellcheck disable=SC2046
+      msb create --name "$SB_NAME" --conf "$CONF" $(net_args)
       echo "$SB_NAME created and booted."
     fi
+    run_provision
   }
 
   cmd_exec() {
@@ -91,7 +110,7 @@ EOF
   }
 
   cmd_shell() {
-    exec msb exec "$SB_NAME" -- bash "$ENTRYPOINT" bash
+    exec msb exec "$SB_NAME" -t -- bash "$ENTRYPOINT" bash
   }
 
   [ $# -lt 1 ] && usage 1
@@ -116,7 +135,7 @@ EOF
       ;;
     status) exec msb status "$SB_NAME" ;;
     down) exec msb stop "$SB_NAME" ;;
-    rm) exec msb rm "$SB_NAME" ;;
+    rm) msb stop "$SB_NAME" 2>/dev/null || true; exec msb rm "$SB_NAME" ;;
     -h|--help|help) usage 0 ;;
     *) echo "Unknown command: $command" >&2; usage 1 ;;
   esac
