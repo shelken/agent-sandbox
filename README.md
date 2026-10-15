@@ -55,23 +55,26 @@ substituter），不信任它就会把 omp 当成「需从源码构建」（900+
 ### 外部 SSH 客户端接入（scp / rsync / VS Code）
 
 ```bash
-./result/bin/sb-default serve &      # 前台进程, 暴露 127.0.0.1:2222
-./result/bin/sb-default ssh-config   # 幂等写 ~/.ssh/config
-ssh sb-default                        # 任意 SSH 客户端即可连
+./result/bin/sb-default serve &          # 常驻, 暴露 127.0.0.1:2222
+ssh -p 2222 root@127.0.0.1               # 任意 SSH 客户端直连
 ```
 
-serve 是前台命令，需要常驻就放后台或单独终端。`ssh-config` 只写条目，连接前 serve 必须在跑。
+serve 是前台命令，需要常驻就放后台或单独终端。不写宿主 `~/.ssh/config`（它是
+Home Manager 只读软链，实测追加 `Permission denied`），直连即可。
+`rm` 重建 VM 后 host key 会轮换，直连报 `HOST IDENTIFICATION HAS CHANGED` 时清一下：
+`ssh-keygen -R "[127.0.0.1]:2222"`。
 
 ### 项目与数据在哪
 
 - 项目：宿主 `~/Code` 全量挂到 VM `/workspace`，VM 内改动直接落宿主磁盘
-- agent 状态：宿主 `~/.omp/agent/` 下的数据库/会话/记忆/blobs/auth 逐项挂进 VM，
-  `rm` 重建 VM 不丢
+- agent 状态：`~/.omp/agent` 整目录挂进 VM（实测 9000+ 文件 0 个平台二进制），`rm` 重建不丢
 - agent 配置：`config.yml` / `models.yml` / `permissions.yaml` / `AGENTS.md` 等是
-  nix-config 经 Home Manager 生成的软链，靠挂宿主 `/nix/store`(ro) 与 `~/nix-config`(ro)
+  nix-config 经 Home Manager 生成的软链，靠挂宿主 `/nix/store`(ro) 与 `~/nix-config`(ro)`
   解析 —— 改 nix-config 即时生效
-- **不进 VM**：宿主 `~/.omp/plugins`、`~/.omp/natives`（darwin 平台二进制）、
-  `cache`/`logs`；插件由 guest 用 bun 自己按 linux 平台装（见 `provision`）
+- skills：宿主 `~/.agents` 挂到 VM `/root/.agents`
+- **不进 VM**：`~/.omp/plugins`、`~/.omp/natives`（darwin 平台二进制，在 `agent/` 之外）；
+  插件由 guest 用 bun 自己按 linux 平台装（见 `provision`）。
+  `agent/cache`、`agent/logs` 随整目录挂载共享
 
 ## 改配置
 
@@ -81,20 +84,22 @@ serve 是前台命令，需要常驻就放后台或单独终端。`ssh-config` �
 |---|---|---|
 | `image` | `ubuntu` | 基底 OCI 镜像 |
 | `cpus` / `memory` | 4 / 8G | VM 资源上限（所有 agent 共享） |
-| `mounts` | `~/Code:/workspace`、`~/.omp/agent/*` 逐项、`~/.agents`、`~/nix-config:ro`、`/nix/store:ro` | 宿主 bind 挂载（支持 `${HOME}`） |
+| `mounts` | `~/Code:/workspace`、`~/.omp/agent` 整目录、`~/.agents`、`~/nix-config:ro`、`/nix/store:ro,stat-virt=relaxed` | 宿主 bind 挂载（支持 `${HOME}`；软链项需 `follow-root-symlinks,stat-virt=relaxed`） |
 | `networkProfiles` | `[ "public" "host" ]` | msb 网络 profile，走 CLI `--net` |
 | `netRules` | 内网两个 LLM 地址 | 追加规则，走 CLI `--net-rule`（追加语义） |
-| `tools` | bash、coreutils、rg、fd、git、gh、jq、curl、mise、cacert、bun、socat + **omp** | VM 内工具（aarch64-linux 包） |
+| `tools` | bash、coreutils、rg、fd、git、gh、jq、curl、mise、cacert、bun、socat | VM 内工具（aarch64-linux 包；**omp 由 wrapper 自动追加**，不用手写） |
 | `provision` | 装 omp 插件 + magpie 端口转发 | `sb up` 后 VM 内自动执行 |
 
-改完重建 wrapper 后，`down` + `rm` 再 `up` 才生效（msb 配置在 create 时固化，改 YAML 不影响已存在的沙箱）。
+生效规则分两类：**conf 项**（mounts / 网络 / 资源 / image）在 create 时固化，改完要
+`down` + `rm` 再 `up`；**`provision`** 随 wrapper 重建 + 每次 `up` 重跑，改完直接生效。
 
 ### 给 VM 加工具
 
-按三层递退（ADR 0011）：
+按三层递退（ADR 0012）：
 
 1. **llm-agents.nix / nixpkgs 有 aarch64-linux 包且有缓存** → `tools` 列表加一行（omp 就是这么进的），零编译
-2. **有包但无缓存**（如 pi：version-check 等 drv 必须真编译）→ 需要 ssh builder 在线；等上游补缓存更省事
+2. **有包但无缓存**（如 pi：version-check 等 drv 必须真编译）→ 本机无法构建（macOS 无
+   linux builder，远程 builder 配置已删）；只能等上游补缓存，或重新配置 ssh builder
 3. **nix 完全没有**（闭源、binary 分发）→ `provision = ''mise install xxx''`，`sb up` 启动时 VM 内自动执行，无需手动
 
 网络追加放行示例（精确目标，不必开整个网段）：

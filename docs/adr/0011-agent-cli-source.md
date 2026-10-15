@@ -1,7 +1,7 @@
 # 0011 agent CLI 与预置配置进 VM 的路径(混合)
 
 日期:2026-10-14
-状态:已接受
+状态:已被 0012 取代(CLI 改走宿主 /nix/store 直挂;三层递退逻辑仍有效)
 
 ## 背景
 
@@ -16,7 +16,7 @@
 混合(C 方案):
 
 1. **agent CLI 走 closure**:flake input `github:numtide/llm-agents.nix`,取 aarch64-linux 的 omp 进 closure,entrypoint PATH 直达。版本可复现,与 agents.nix 同构。
-2. **工具引入逻辑(三层递退)**:① llm-agents/nixpkgs 有 aarch64-linux 包且有缓存 → tools 列表一行(omp 路径);② 有包无缓存(pi 现状)→ 依赖 ssh builder 编译,机器在线才可行,或等上游补缓存;③ nix 完全没有 → machines/ 的 `provision` 字段(msb scripts),`sb up` 启动时 VM 内自动执行(mise install 等),不需要用户手动。
+2. **工具引入逻辑(三层递退)**:① llm-agents/nixpkgs 有 aarch64-linux 包且有缓存 → tools 列表一行(omp 路径);② 有包无缓存(pi 现状)→ 依赖 ssh builder 编译,机器在线才可行,或等上游补缓存;③ nix 完全没有 → machines/ 的 `provision` 字段(注:msb conf 的 scripts 只安装不执行,provision 由 wrapper 在 `sb up` 后显式执行),不需要用户手动。
 
 ## 替代方案
 

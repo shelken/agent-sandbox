@@ -1,5 +1,6 @@
 # 0008 secrets:sops + msb secret proxy(占位符注入)
 
+日期:2026-10-14
 状态:方向已接受,sops 对接细节未定,未实施
 
 ## 背景

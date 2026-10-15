@@ -10,7 +10,7 @@ and cleanup.
 - Build the wrapper: `nix build .#sb-default --accept-flake-config`.
 - Boot the VM with `./result/bin/sb-default up` (idempotent; also runs provision).
 - Run the doctor block from SKILL.md and require: VM `running`, `omp --version` printing
-  `v18.10.4`, `config.yml` readable, and `@ff-labs/fff-bin-linux-arm64-gnu` present.
+  `omp/18.x.x`, `config.yml` readable, and `@ff-labs/fff-bin-linux-arm64-gnu` present.
 - Store proofs under `artifacts/verify/`.
 - Never drive a VM this run did not create or explicitly adopt.
 

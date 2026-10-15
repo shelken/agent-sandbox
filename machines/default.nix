@@ -23,52 +23,14 @@
 
     # 宿主目录挂载。
     #
-    # 设计原则: 平台无关的共享, 平台专用的隔离。
-    # ~/.omp 里混着三类内容 ——
-    #   1) 状态数据(agent.db/sessions/memories/history.db/blobs/auth.json): 平台无关, 挂
-    #   2) 配置(config.yml/models.yml/permissions.yaml/AGENTS.md/agents/extensions):
-    #      平台无关(经 nix-config 软链), 挂
-    #   3) 平台二进制(plugins/@ff-labs/*-darwin-arm64, natives/*.darwin-arm64.node,
-    #      plugins/node_modules/@yuuang/ffi-rs-darwin-arm64, node-pty/prebuilds/darwin-*):
-    #      darwin 专用, 挂进 Linux guest 会导致 fff 等原生模块加载失败 —— 绝不挂
-    # 所以 agent/ 下逐项白名单挂载, plugins/natives/cache/logs 一律不进 VM,
-    # 由 VM 自行安装/生成。
+    # ~/.omp/agent 整目录挂载(实测 9000+ 文件中 0 个 Mach-O; darwin 专用产物
+    # 都在 agent/ 之外的 ~/.omp/plugins 与 ~/.omp/natives, 那两个不挂)。
+    # agent/cache、agent/logs 随目录共享; 顶层 ~/.omp/cache、~/.omp/logs 不挂。
+    # follow-root-symlinks: config.yml 等是 Home Manager 软链, msb 默认拒挂软链;
+    # stat-virt=relaxed: 软链最终落在宿主 root-owned 的 /nix/store, 需放宽探测。
     mounts = [
       "\${HOME}/Code:/workspace"
-
-      # --- omp 状态 (平台无关) ---
-      "\${HOME}/.omp/agent/agent.db:/root/.omp/agent/agent.db"
-      "\${HOME}/.omp/agent/agent.db-shm:/root/.omp/agent/agent.db-shm"
-      "\${HOME}/.omp/agent/agent.db-wal:/root/.omp/agent/agent.db-wal"
-      "\${HOME}/.omp/agent/history.db:/root/.omp/agent/history.db"
-      "\${HOME}/.omp/agent/history.db-shm:/root/.omp/agent/history.db-shm"
-      "\${HOME}/.omp/agent/history.db-wal:/root/.omp/agent/history.db-wal"
-      "\${HOME}/.omp/agent/models.db:/root/.omp/agent/models.db"
-      "\${HOME}/.omp/agent/models.db-shm:/root/.omp/agent/models.db-shm"
-      "\${HOME}/.omp/agent/models.db-wal:/root/.omp/agent/models.db-wal"
-      "\${HOME}/.omp/agent/skill-descriptions.db:/root/.omp/agent/skill-descriptions.db"
-      "\${HOME}/.omp/agent/skill-descriptions.db-shm:/root/.omp/agent/skill-descriptions.db-shm"
-      "\${HOME}/.omp/agent/skill-descriptions.db-wal:/root/.omp/agent/skill-descriptions.db-wal"
-      "\${HOME}/.omp/agent/auth.json:/root/.omp/agent/auth.json"
-      "\${HOME}/.omp/agent/blobs:/root/.omp/agent/blobs"
-      "\${HOME}/.omp/agent/sessions:/root/.omp/agent/sessions"
-      "\${HOME}/.omp/agent/memories:/root/.omp/agent/memories"
-      "\${HOME}/.omp/agent/terminal-sessions:/root/.omp/agent/terminal-sessions"
-      "\${HOME}/.omp/agent/predict:/root/.omp/agent/predict"
-
-      # --- omp 配置 (平台无关, nix-config 软链; 需 store + nix-config 可达) ---
-      # follow-root-symlinks: 这些源路径本身是 Home Manager 软链, msb 默认拒绝挂软链
-      "\${HOME}/.omp/agent/config.yml:/root/.omp/agent/config.yml:follow-root-symlinks,stat-virt=relaxed"
-      "\${HOME}/.omp/agent/models.yml:/root/.omp/agent/models.yml:follow-root-symlinks,stat-virt=relaxed"
-      "\${HOME}/.omp/agent/permissions.yaml:/root/.omp/agent/permissions.yaml:follow-root-symlinks,stat-virt=relaxed"
-      "\${HOME}/.omp/agent/keybindings.yml:/root/.omp/agent/keybindings.yml:follow-root-symlinks,stat-virt=relaxed"
-      "\${HOME}/.omp/agent/AGENTS.md:/root/.omp/agent/AGENTS.md:follow-root-symlinks,stat-virt=relaxed"
-      "\${HOME}/.omp/agent/APPEND_SYSTEM.md:/root/.omp/agent/APPEND_SYSTEM.md"
-      "\${HOME}/.omp/agent/agents:/root/.omp/agent/agents:follow-root-symlinks,stat-virt=relaxed"
-      "\${HOME}/.omp/agent/extensions:/root/.omp/agent/extensions:follow-root-symlinks,stat-virt=relaxed"
-      "\${HOME}/.omp/agent/context-prune:/root/.omp/agent/context-prune"
-
-      # --- skills ---
+      "\${HOME}/.omp/agent:/root/.omp/agent:follow-root-symlinks,stat-virt=relaxed"
       "\${HOME}/.agents:/root/.agents:follow-root-symlinks,stat-virt=relaxed"
 
       # --- nix-config 软链的最终落点 (config.yml/models.yml 等实文件在此) ---
@@ -84,11 +46,15 @@
     #   2) 转发 guest loopback:3425 → 宿主 magpie, 使 models.yml 里写死的
     #      http://127.0.0.1:3425/v1 在 VM 内可用 (mp provider 的 50 个模型)
     provision = ''
-      # --- omp 插件 (幂等: 已装则跳过) ---
-      if [ ! -d /root/.omp/plugins/node_modules/@ff-labs/fff-bin-linux-arm64-gnu ]; then
-        for spec in @ff-labs/pi-fff@0.11.0; do
-          omp plugin install "$spec" || echo "plugin install failed: $spec" >&2
-        done
+      set -e
+
+      # --- omp 插件 (stamp 记录已装 spec, 升版本时自动重装) ---
+      spec='@ff-labs/pi-fff@0.11.0'
+      stamp=/root/.omp/plugins/.pi-fff-spec
+      if [ ! -d /root/.omp/plugins/node_modules/fff-bin-linux-arm64-gnu ] || [ "$(cat "$stamp" 2>/dev/null)" != "$spec" ]; then
+        omp plugin install "$spec" || { echo "plugin install failed: $spec" >&2; exit 1; }
+        mkdir -p /root/.omp/plugins
+        printf '%s' "$spec" > "$stamp"
       fi
 
       # --- 宿主 magpie 端口转发 ---
@@ -97,6 +63,9 @@
           TCP:host.microsandbox.internal:3425 >/tmp/socat-magpie.log 2>&1 &
         sleep 1
       fi
+      # magpie 未起/转发失败只影响 mp provider, 不阻断 up
+      curl -sf -o /dev/null --max-time 5 http://127.0.0.1:3425/v1/models \
+        || echo "warn: magpie 转发未就绪 (mp provider 不可用, 宿主 magpie 起了吗?)" >&2
     '';
 
     tools = linuxPkgs: with linuxPkgs; [

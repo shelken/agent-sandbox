@@ -1,7 +1,7 @@
 # 0003 基底:ubuntu OCI + nix closure 卷挂 /nix/store
 
 日期:2026-10-14
-状态:已接受
+状态:已被 0012 取代(内容层改为直挂宿主 /nix/store,不再自建 closure)
 
 ## 背景
 

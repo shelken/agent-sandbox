@@ -25,8 +25,8 @@ Preconditions:
 - Doctor block from SKILL.md passes.
 - `up` has completed, so provision has installed the guest-native fff package.
 
-- **Resolve omp.** `./result/bin/sb-default exec which omp`. Prints a `/nix/store/...-omp-18.10.4/bin/omp` path. A bare `msb exec` would not find it, because only the entrypoint sets the guest PATH.
-- **Version.** `./result/bin/sb-default exec omp --version`. Prints `omp/18.10.4` (or `v18.10.4` in the TUI banner).
+- **Resolve omp.** `./result/bin/sb-default exec which omp`. Prints a `/nix/store/...-omp-<version>/bin/omp` path. A bare `msb exec` would not find it, because only the entrypoint sets the guest PATH.
+- **Version.** `./result/bin/sb-default exec omp --version`. Prints a version (`omp/18.x.x`; the TUI banner shows `v18.x.x`).
 - **Config resolves.** `./result/bin/sb-default exec bash -c 'head -2 /root/.omp/agent/config.yml'`. Prints `disabledProviders:` and `- claude`, i.e. the symlink chain into the store and `~/nix-config` resolved instead of erroring.
 - **Provider discovery.** `./result/bin/sb-default exec bash -c 'omp models | grep -E "^[a-z-]+ \("'`. Lists the reachable providers, including `mp (50)` when the magpie forward is up.
 - **TUI starts clean.** `.agents/skills/verify-agent-sandbox/scripts/drive-tui.sh > artifacts/verify/omp-in-guest-tui.txt 2>&1`. The captured stream contains the version banner and no `FFF init failed: fff native library not found` line. Grep proof: `grep -c "FFF init failed" artifacts/verify/omp-in-guest-tui.txt` returns `0`.

@@ -10,8 +10,9 @@
   linuxPkgs,
   name,
   machine,
-  # agent CLI 来自 llm-agents.nix 上游 (aarch64-linux, 缓存替换), ADR 0011
-  omp,
+  # agent CLI 来自 llm-agents.nix 上游 (aarch64-linux, 缓存替换), ADR 0012;
+  # 仅用于拼 entrypoint PATH, 本体走宿主 /nix/store 挂载
+   omp,
 }:
 let
   lib = pkgs.lib;
@@ -70,8 +71,8 @@ Commands:
   exec <cmd> ...     在 VM 内以 nix 工具 PATH 执行命令
   shell              交互 shell
   ssh                原生 SSH 会话 (msb ssh)
-  serve              暴露 SSH server 127.0.0.1:2222 供外部客户端连接 (前台)
-  ssh-config         写入 ~/.ssh/config 条目 (配合 serve)
+  serve              暴露 SSH server 127.0.0.1:2222 (前台), 外部直连:
+                     ssh -p 2222 root@127.0.0.1
   status             查看状态
   down               停止 (磁盘保留)
   rm                 销毁 VM
@@ -85,17 +86,18 @@ EOF
     [ -n "$NET_RULES" ] && printf -- '--net-rule %s ' "$NET_RULES"
   }
 
-  # provision: VM 内执行 wr 卡不住的初始化 (装插件、端口转发等)
+  # provision: VM 内初始化 (装插件、端口转发等)。
+  # 脚本内失败会带非零退出码, set -e 下直接中断 up, 不静默吞掉
   run_provision() {
     [ -s "$PROVISION" ] || return 0
     echo "Running provision..."
-    # shellcheck disable=SC2046
     msb exec "$SB_NAME" -- bash "$ENTRYPOINT" bash "$PROVISION"
   }
 
   cmd_up() {
     if msb inspect "$SB_NAME" &>/dev/null; then
-      msb start "$SB_NAME" 2>/dev/null || true
+      # msb start 幂等(已运行返回 0), 真实启动失败需上浮中断 up
+      msb start "$SB_NAME"
       echo "$SB_NAME already exists (started if it was stopped)."
     else
       # shellcheck disable=SC2046
@@ -125,14 +127,6 @@ EOF
     shell) cmd_shell ;;
     ssh) exec msb ssh "$SB_NAME" "$@" ;;
     serve) exec msb ssh serve "$SB_NAME" "$@" ;;
-    ssh-config)
-      if ! grep -q "Host $SB_NAME" ~/.ssh/config 2>/dev/null; then
-        printf '\nHost %s\n  HostName 127.0.0.1\n  Port 2222\n' "$SB_NAME" >> ~/.ssh/config
-        echo "Added Host $SB_NAME to ~/.ssh/config (需要先运行 serve)"
-      else
-        echo "~/.ssh/config 已有 Host $SB_NAME"
-      fi
-      ;;
     status) exec msb status "$SB_NAME" ;;
     down) exec msb stop "$SB_NAME" ;;
     rm) msb stop "$SB_NAME" 2>/dev/null || true; exec msb rm "$SB_NAME" ;;

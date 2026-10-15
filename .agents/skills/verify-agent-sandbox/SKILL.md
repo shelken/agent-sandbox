@@ -55,7 +55,7 @@ Run this before trusting any result. It is read-only and answers "is this VM wor
 ```
 
 Healthy output: `msb status` shows the VM running with the configured cpus/memory; `omp
---version` prints `v18.10.4`; `config.yml` prints its first line (proving the nix-config
+--version` prints `omp/18.x.x` (CLI format, slash); `config.yml` prints its first line (proving the nix-config
 symlink chain resolves); the `@ff-labs` listing shows a `fff-bin-linux-arm64-gnu` directory
 (guest-native, not `darwin`).
 
