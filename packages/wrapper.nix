@@ -17,18 +17,20 @@
 let
   lib = pkgs.lib;
 
-  tools = machine.tools linuxPkgs ++ [ omp ];
+  tools = (if builtins.isFunction machine.tools then machine.tools linuxPkgs else machine.tools) ++ [ omp ];
 
   # VM 内入口: 设置 nix 工具 PATH 再 exec
-  # 纯文本文件, 由 guest 的 bash 执行 (cmd_exec 显式用 bash 调用, 无需可执行位)
-  # 不用 msb --env (会干扰 secret 机制, 见 issue #1607 定稿)
+  # exec/shell 经 msb exec -- bash $ENTRYPOINT 调用, 工具环境完整
+  # ssh/serve 走 guest 原生 /bin/sh, 不经 entrypoint, 无 nix 工具 PATH
+  # 纯文本文件, 无需可执行位; 不用 msb --env (会干扰 secret 机制)
   entrypoint = pkgs.writeText "sb-entrypoint" ''
     export PATH="${lib.makeBinPath tools}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     export SSL_CERT_FILE="${linuxPkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-    exec "$@"
+    exec "''$@"
   '';
 
   entrypointGuest = "/nix/store/${builtins.baseNameOf entrypoint}";
+
 
   # msb 沙箱配置: JSON 是合法 YAML, nix 直接生成
   # ${HOME} 由 msb 在加载时做环境替换
@@ -68,9 +70,9 @@ Usage: sb-${name} <command> [args...]
 
 Commands:
   up                 创建(如不存在)并启动 VM
-  exec <cmd> ...     在 VM 内以 nix 工具 PATH 执行命令
+  exec [-t] <cmd> ...  在 VM 内以 nix 工具 PATH 执行命令 (-t 分配 PTY, TUI 用)
   shell              交互 shell
-  ssh                原生 SSH 会话 (msb ssh)
+  ssh                底层 SSH 运维通道 (无 nix 工具 PATH; 日常用 exec/shell)
   serve              暴露 SSH server 127.0.0.1:2222 (前台), 外部直连:
                      ssh -p 2222 root@127.0.0.1
   status             查看状态
@@ -80,10 +82,11 @@ EOF
     exit "''${1:-0}"
   }
 
-  # 组装 msb create 的网络参数
+  # 组装 msb create 的网络参数 (数组, 避免未引用分词)
   net_args() {
-    [ -n "$NET_PROFILES" ] && printf -- '--net %s ' "$NET_PROFILES"
-    [ -n "$NET_RULES" ] && printf -- '--net-rule %s ' "$NET_RULES"
+    NET_ARGS=()
+    [ -n "$NET_PROFILES" ] && NET_ARGS+=(--net "$NET_PROFILES")
+    [ -n "$NET_RULES" ] && NET_ARGS+=(--net-rule "$NET_RULES")
   }
 
   # provision: VM 内初始化 (装插件、端口转发等)。
@@ -93,22 +96,24 @@ EOF
     echo "Running provision..."
     msb exec "$SB_NAME" -- bash "$ENTRYPOINT" bash "$PROVISION"
   }
-
   cmd_up() {
+    net_args
     if msb inspect "$SB_NAME" &>/dev/null; then
       # msb start 幂等(已运行返回 0), 真实启动失败需上浮中断 up
       msb start "$SB_NAME"
       echo "$SB_NAME already exists (started if it was stopped)."
     else
-      # shellcheck disable=SC2046
-      msb create --name "$SB_NAME" --conf "$CONF" $(net_args)
+      msb create --name "$SB_NAME" --conf "$CONF" "''${NET_ARGS[@]}"
       echo "$SB_NAME created and booted."
     fi
     run_provision
   }
 
+  # -t 透传给 msb exec (TUI 需要 PTY), 其余参数原样执行
   cmd_exec() {
-    exec msb exec "$SB_NAME" -- bash "$ENTRYPOINT" "$@"
+    local tty_args=()
+    if [ "''${1:-}" = "-t" ]; then tty_args=(-t); shift; fi
+    exec msb exec "$SB_NAME" "''${tty_args[@]}" -- bash "$ENTRYPOINT" "$@"
   }
 
   cmd_shell() {
@@ -125,11 +130,15 @@ EOF
       cmd_exec "$@"
       ;;
     shell) cmd_shell ;;
-    ssh) exec msb ssh "$SB_NAME" "$@" ;;
+    ssh)
+      # msb ssh 的 REMOTE_COMMAND 经 sh -c 执行, 不经 entrypoint;
+      # 带工具用 exec/shell, ssh 为底层运维通道
+      exec msb ssh "$SB_NAME" "''$@"
+      ;;
     serve) exec msb ssh serve "$SB_NAME" "$@" ;;
-    status) exec msb status "$SB_NAME" ;;
-    down) exec msb stop "$SB_NAME" ;;
-    rm) msb stop "$SB_NAME" 2>/dev/null || true; exec msb rm "$SB_NAME" ;;
+    status) exec msb status "$SB_NAME" "$@" ;;
+    down) exec msb stop "$SB_NAME" "$@" ;;
+    rm) msb stop "$SB_NAME" 2>/dev/null || true; exec msb rm "$SB_NAME" "$@" ;;
     -h|--help|help) usage 0 ;;
     *) echo "Unknown command: $command" >&2; usage 1 ;;
   esac

@@ -1,26 +1,19 @@
 #!/usr/bin/env bash
-# Drive the omp TUI over a real PTY.
-#
-# `sb-default exec` runs the entrypoint without a TTY, so the TUI never renders.
-# msb exec -t gives the guest a PTY, and host-side `script` gives that stream an outer
-# PTY too, so the TUI's redraw output actually reaches stdout.
-#
-# Usage: drive-tui.sh [guest-workdir] [seconds]
-#   guest-workdir  default /workspace/active/agent-sandbox
-#   seconds        default 60 (TUI is killed after this)
-#
-# Prints the raw TUI stream to stdout. Redirect to a file to keep it as evidence.
+# 验证 omp TUI 能否在 guest 内启动: 经 sb wrapper 的 exec -t 分配 PTY,
+# 运行 SECONDS_TO_RUN 秒后超时截断 (exit 124 为正常)
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+REPO_DIR="$(cd "$(dirname "$0")/../../../.." && pwd)"
+SECONDS_TO_RUN="${1:-60}"
 SB="$REPO_DIR/result/bin/sb-default"
-WORKDIR="${1:-/workspace/active/agent-sandbox}"
-SECONDS_TO_RUN="${2:-60}"
+[ -x "$SB" ] || { echo "先构建: nix build .#sb-default --accept-flake-config" >&2; exit 1; }
 
-[ -x "$SB" ] || { echo "missing $SB - run: nix build .#sb-default --accept-flake-config" >&2; exit 1; }
+# guest 内工作目录 (宿主 ~/Code 挂在 /workspace)
+WORKDIR="${2:-/workspace/active/agent-sandbox}"
 
-ENTRYPOINT="$(grep -m1 'ENTRYPOINT=' "$SB" | cut -d'"' -f2)"
-[ -n "$ENTRYPOINT" ] || { echo "cannot read ENTRYPOINT from $SB" >&2; exit 1; }
+TIMEOUT_BIN="$(command -v timeout || command -v gtimeout || true)"
+[ -n "$TIMEOUT_BIN" ] || { echo "需要 timeout 或 gtimeout (coreutils)" >&2; exit 1; }
 
-exec timeout "$SECONDS_TO_RUN" script -q /dev/null \
-  msb exec -t sb-default -- bash "$ENTRYPOINT" bash -c "cd '$WORKDIR' && omp"
+# PTY 由 script(1) 提供, -t 由 wrapper 透传给 msb exec
+exec "$TIMEOUT_BIN" "$SECONDS_TO_RUN" script -q /dev/null \
+  "$SB" exec -t bash -c "cd '$WORKDIR' && exec omp"

@@ -51,9 +51,8 @@
       # --- omp 插件 (stamp 记录已装 spec, 升版本时自动重装) ---
       spec='@ff-labs/pi-fff@0.11.0'
       stamp=/root/.omp/plugins/.pi-fff-spec
-      if [ ! -d /root/.omp/plugins/node_modules/fff-bin-linux-arm64-gnu ] || [ "$(cat "$stamp" 2>/dev/null)" != "$spec" ]; then
+      if [ ! -d /root/.omp/plugins/node_modules/@ff-labs/fff-bin-linux-arm64-gnu ] || [ "$(cat "$stamp" 2>/dev/null)" != "$spec" ]; then
         omp plugin install "$spec" || { echo "plugin install failed: $spec" >&2; exit 1; }
-        mkdir -p /root/.omp/plugins
         printf '%s' "$spec" > "$stamp"
       fi
 

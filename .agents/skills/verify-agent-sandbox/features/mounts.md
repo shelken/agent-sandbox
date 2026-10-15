@@ -15,7 +15,7 @@ host-platform binary may enter the guest.
 ## How to get to it (user POV)
 
 - Inspect the effective mounts: read `machines/default.nix`, then `./result/bin/sb-default exec`.
-- The guest sees host paths under `/workspace` (host `~/Code`), `/root/.omp`, `/root/.agents`,
+- The guest sees host paths under `/workspace` (host `~/Code`), `/root/.omp/agent`, `/root/.agents`,
   and `/nix/store`, plus `~/nix-config` at the same absolute path as the host.
 
 ## Driving it with the sb-default CLI

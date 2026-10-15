@@ -9,7 +9,7 @@ agent 需要 LLM API key 等 secrets。候选:直接环境变量传进 VM;sops +
 
 ## 决策
 
-沿用 agents.nix 模式:wrapper 启动时 sops 解密,按 secretHosts 映射展开为 `msb --secret KEY=val@host`(每个 secret × 每个放行 host 一条,因 msb 精确匹配)。VM 内只见占位符,真值由 msb 的 secret proxy 只对放行 host 注入,agent 进程读不到明文。
+沿用 agents.nix 模式:wrapper 启动时 sops 解密,按 secretHosts 映射展开为 `msb --secret ENV@host`(msb 0.7.7+ 拒绝行内传值,需先 export 再按 host 范围注入)。VM 内只见占位符,真值由 msb 的 secret proxy 只对放行 host 注入,agent 进程读不到明文。
 
 ## 替代方案
 

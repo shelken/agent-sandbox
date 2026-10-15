@@ -31,7 +31,7 @@ guest 里 omp 配置的来源——`~/nix-config` 只读挂载 + Home Manager �
 `packages/wrapper.nix` 生成的 `sb-<机器名>` 命令，是操作 VM 的唯一入口（up/exec/shell/ssh/serve/status/down/rm）。
 
 **接入**:
-一次 `sb exec` 或 `sb ssh` 会话。多 agent = 同一 VM 的多个接入，共享资源上限。
+一次 `sb exec` 或 `sb shell` 会话（带 nix 工具 PATH）。`sb ssh` 是运维通道，不带工具。多 agent = 同一 VM 的多个接入，共享资源上限。
 
 **stamp**:
 provision 写下的已装插件版本标记文件，spec 变更时触发重装。
