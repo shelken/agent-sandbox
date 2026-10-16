@@ -2,15 +2,12 @@
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
-| [0001](0001-scope-mac-first.md) | 第一期范围:本地 mac 单 VM,homelab/k8s 缓议 | 已接受 |
-| [0002](0002-runtime-microsandbox.md) | 运行时选 microsandbox(libkrun 系微 VM) | 已接受 |
-| [0003](0003-base-ubuntu-nix-closure.md) | 基底:ubuntu OCI + nix closure 卷挂 /nix/store | 已被 0012 取代 |
-| [0004](0004-ssh-msb-serve.md) | SSH:msb ssh serve, guest 内不装 sshd | 已接受 |
-| [0005](0005-agent-location.md) | agent 进程跑在 VM 内,宿主只做入口 | 已接受 |
-| [0006](0006-state-split.md) | 状态分层:agent 状态挂宿主,缓存留 VM 磁盘 | 已接受(部分被 0012 修正) |
-| [0007](0007-network-default-open.md) | 网络默认开放,白名单作为覆盖层能力 | 已接受 |
-| [0008](0008-secrets-sops-msb-proxy.md) | secrets:sops + msb secret proxy(占位符注入) | 方向已接受,未实施 |
-| [0009](0009-repo-standalone.md) | 独立仓库,预置配置以 nix-config 为唯一源 | 已接受 |
-| [0010](0010-darwin-build-platform.md) | 本地构建 derivation 一律 darwin 平台 | 已接受 |
-| [0011](0011-agent-cli-source.md) | agent CLI 与预置配置进 VM 的路径(混合) | 已被 0012 取代 |
-| [0012](0012-content-layer-host-store.md) | 内容层:直挂宿主 store + nix-config,不自建 closure | 已接受 |
+| [0001](0001-runtime-microsandbox.md) | 选用 microsandbox 作为本地微虚拟化底座 | accepted |
+| [0002](0002-native-yaml-configuration.md) | 机器规范直接采用原生 msb YAML 文件 | accepted |
+| [0003](0003-host-store-content-layer.md) | 宿主 store 只读挂载作为 guest 内容层 | accepted |
+| [0004](0004-no-in-guest-service-specialization.md) | 剔除沙箱基础设施中的特定业务服务与硬编码依赖 | accepted |
+| [0005](0005-isolated-omp-state.md) | omp 状态卷独占与只读配置共享 | accepted |
+| [0006](0006-unified-sandbox-storage.md) | 统一 sandbox 持久化根目录 | accepted |
+| [0007](0007-single-source-config-projection.md) | 采用 Nix 声明式纯配置导出树替代散装挂载 | accepted |
+| [0008](0008-xdg-state-isolation.md) | 采用 XDG 规范实现沙箱内部状态与配置物理分流 | accepted |
+| [0009](0009-declarative-secrets-and-native-plugin-bootstrap.md) | 声明式接入 msb secrets 代理 | accepted |

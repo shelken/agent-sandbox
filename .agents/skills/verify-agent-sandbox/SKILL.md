@@ -25,16 +25,13 @@ The `--accept-flake-config` flag is required once so nix trusts this flake's
 Without it, omp is treated as "must build from source" (900+ derivations, needs a Linux
 builder) instead of being fetched.
 
-Create and boot the VM, then run provision:
+先按 README 创建独占的 disk 类型命名卷，并确认 nix-config 已生成 guest 模型配置，然后启动 VM：
 
 ```bash
 ./result/bin/sb-default up
 ```
 
-`up` is idempotent: it creates the VM if missing, starts it if stopped, and always runs the
-machine's `provision` script afterwards. Provisions do the things the guest cannot get from
-the read-only mounts: install omp plugins with bun, and forward guest `127.0.0.1:3425` to the
-host magpie over `host.microsandbox.internal`.
+`up` creates the VM if missing and starts it if stopped. It does not install plugins or create forwarding services. Private state lives in the named ext4 volume; host configuration and skills are read-only. See ADR 0005.
 
 Teardown:
 
@@ -60,8 +57,7 @@ symlink chain resolves); the `@ff-labs` listing shows a `fff-bin-linux-arm64-gnu
 (guest-native, not `darwin`).
 
 If `omp` is not found, `PATH` is missing the entrypoint - use `sb-default exec`, not raw
-`msb exec`. If `config.yml` errors, the store/nix-config mounts are wrong. If `@ff-labs` is
-empty, provision has not run.
+`msb exec`. If `config.yml` errors, inspect the read-only config mounts. If `@ff-labs` is empty, install or migrate Linux plugins into the guest's private state volume.
 
 ## Drive
 
@@ -77,7 +73,7 @@ drive it through the helper, which wraps `msb exec -t` in host-side `script` so 
 emits its real startup output:
 
 ```bash
-.agents/skills/verify-agent-sandbox/scripts/drive-tui.sh [guest-workdir]
+.agents/skills/verify-agent-sandbox/scripts/drive-tui.sh [seconds] [guest-workdir]
 ```
 
 The helper prints the raw TUI stream to stdout. Redirect it to a file to keep it as evidence,
@@ -101,8 +97,7 @@ Proof standards for this app:
   bypasses the wrapper.
 - Capture the action and the resulting state: e.g. for a network change, show the rule you
   configured and the guest-side reachability result, not just the edited nix file.
-- Verify side effects as well as stdout: a config read that prints real values, a plugin
-  directory that contains a guest-native binary, a `pgrep` hit for the forwarding process.
+- Verify side effects as well as stdout: read-only config, isolated database/session writes, and guest-native plugin dependencies. Run `bun scripts/verify-omp-isolation.ts` for the state boundary.
 - A local `nix build` succeeding is not proof the VM works. Always boot and drive it.
 - Exit codes matter: `exec` propagates the guest command's status.
 
@@ -122,7 +117,7 @@ If you created extra probe sandboxes with raw `msb create`, remove each by name:
 ## Helpers
 
 - `scripts/drive-tui.sh` - drives the omp TUI over a real PTY and prints the raw stream.
-  Usage: `scripts/drive-tui.sh [guest-workdir]` (default `/workspace/active/agent-sandbox`).
+  Usage: `scripts/drive-tui.sh [seconds] [guest-workdir]` (defaults: 60 seconds, `/workspace/active/agent-sandbox`).
   It does not tear anything down; run `sb-default down` yourself when finished.
 
 ## Feature map

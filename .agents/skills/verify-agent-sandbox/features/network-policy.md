@@ -1,38 +1,35 @@
 # Network policy
 
-Network policy decides what the guest can reach. This feature covers the three shapes that
-matter here: ordinary public egress keeps working, exactly two internal LLM endpoints are
-allowed, and the host magpie service is reachable through a forwarded guest loopback port.
+网络策略由 `machines/default.yaml` 显式声明。guest 通过 msb 原生宿主网络访问本机服务，模型配置在构建时派生。
 
 ## Sub-features
 
-- `net-public` keeps public DNS and egress working under the `public` profile.
-- `net-internal` allows only the named internal LLM addresses via `--net-rule`.
-- `net-magpie` forwards guest `127.0.0.1:3425` to the host magpie so `mp` provider models exist.
+- `net-public` 保持公网 DNS 与出口可用。
+- `net-internal` 放行 YAML 中指定的内网服务地址。
+- `net-host` 仅放行宿主 TCP 3425、8080，通过 `dns` 单独允许网关 DNS。
+- `net-models` 验证派生模型配置保留端口、路径及远程地址，且实际模型调用成功。
 
 ## How to get to it (user POV)
 
-- Inspect the policy: read the `networkProfiles`/`netRules` fields in `machines/default.nix`.
-- From the guest: `./result/bin/sb-default exec <cmd>` to probe reachability.
+查看 `machines/default.yaml` 的 `network` 段。使用 `./result/bin/sb-default exec`，通过入口 PATH 运行 curl、omp 等工具。
 
 ## Driving it with the sb-default CLI
 
-Preconditions:
+前提：当前 YAML 已创建 VM，宿主的模型服务正在运行。
 
-- `up` completed after the current `machines/default.nix`, and provision ran (it starts the forward).
+```bash
+./result/bin/sb-default exec curl --fail --max-time 10 https://api.github.com
+./result/bin/sb-default exec curl --fail --max-time 10 http://host.microsandbox.internal:3425/v1/models
+./result/bin/sb-default exec omp models mp --json
+```
 
-- **Public DNS and egress.** `./result/bin/sb-default exec bash -c 'getent hosts api.github.com; curl -s -o /dev/null -w "github %{http_code}\n" --max-time 8 https://api.github.com'`. Resolves a name and returns `github 200`.
-- **Internal DNS resolves.** `./result/bin/sb-default exec bash -c 'getent hosts commandcode.int.ooooo.space'`. Resolves to the internal address (`192.168.69.46`), which requires that address to be allowed, because rebind protection rejects private answers otherwise.
-- **Internal endpoint reachable.** `./result/bin/sb-default exec bash -c 'curl -s -o /dev/null -w "%{http_code}\n" --max-time 10 https://commandcode.int.ooooo.space/v1/models'`. Returns `200`.
-- **Second internal address reachable.** `./result/bin/sb-default exec bash -c 'curl -s -o /dev/null -w "%{http_code}\n" --max-time 10 http://192.168.69.60:8317/v1/models'`. Returns `401` (reachable, auth required) - the proof is that it is not a timeout.
-- **Magpie forward up.** `./result/bin/sb-default exec bash -c 'pgrep -f "TCP-LISTEN:3425" >/dev/null && echo forward-running; curl -s -o /dev/null -w "magpie %{http_code}\n" --max-time 10 http://127.0.0.1:3425/v1/models'`. Prints `forward-running` and `magpie 200`.
-- **Host-backed models appear.** `./result/bin/sb-default exec bash -c 'omp models | grep -E "^mp \("'`. Lists `mp (50)`; without the forward this line is absent.
-- **Proof.** `./result/bin/sb-default exec bash -c 'curl -s -o /dev/null -w "%{http_code}\n" --max-time 10 https://commandcode.int.ooooo.space/v1/models; pgrep -f TCP-LISTEN:3425; curl -s -o /dev/null -w "%{http_code}\n" --max-time 10 http://127.0.0.1:3425/v1/models' 2>&1 | tee artifacts/verify/network-policy.txt`.
+然后用实际可用模型执行一条无工具提示，确认收到模型回复。将命令、退出码与回复存入 `artifacts/verify/`。内网端点出现 HTTP 401 可证明网络可达，但不能当作模型调用成功。
+
+验证端口拒绝时，在宿主启动一个临时 loopback 监听端口，先确认宿主可访问，再从 guest 访问同一端口。guest 请求必须失败，同时 3425 与公网 HTTPS 仍成功。不能用宿主本就未监听的端口来证明策略拒绝。
 
 ## Gotchas
 
-- Do not express the internal allow list as a YAML `allow:` array. A non-empty `allow` switches egress to deny-by-default and public DNS stops resolving. Use `--net-rule` instead, which the wrapper passes from `netRules`.
-- `public` blocks private destinations, and rebind protection rejects a domain that resolves to a private address unless that resolved address is allowed. Allow the addressed IP, not only the name.
-- Guest `127.0.0.1` is the guest, never the host. Host services need the `host` profile plus `host.microsandbox.internal`, which is why magpie needs the socat forward.
-- The forward lives only for the current boot; `down` then `up` re-runs provision and restores it.
-- A `401` from the internal model endpoint is success for reachability. Only a timeout or connection error is a failure.
+- 非空 `allow` 列表会改为默认拒绝；保留 `public`、`dns`，按端口添加 `host:tcp:3425` 和 `host:tcp:8080`，不开放整个 `host`。
+- `public` 不包含内网地址，DNS rebind protection 也要求实际解析到的内网 IP 已放行。
+- guest 的 `127.0.0.1` 属于 guest。派生 `models.microsandbox.yml` 只转换 loopback URL 的主机名，不修改宿主 hosts，也不需要 socat、监听进程或启动时改写模型文件。
+- 主模型文件变更后，重新构建并激活 nix-config 的 Home Manager 配置来更新派生产物。

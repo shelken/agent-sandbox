@@ -23,12 +23,12 @@ a host-platform plugin install used to cause.
 Preconditions:
 
 - Doctor block from SKILL.md passes.
-- `up` has completed, so provision has installed the guest-native fff package.
+- `up` has completed with the private state volume; required plugins have been installed or migrated inside that volume.
 
 - **Resolve omp.** `./result/bin/sb-default exec which omp`. Prints a `/nix/store/...-omp-<version>/bin/omp` path. A bare `msb exec` would not find it, because only the entrypoint sets the guest PATH.
 - **Version.** `./result/bin/sb-default exec omp --version`. Prints a version (`omp/18.x.x`; the TUI banner shows `v18.x.x`).
-- **Config resolves.** `./result/bin/sb-default exec bash -c 'head -2 /root/.omp/agent/config.yml'`. Prints `disabledProviders:` and `- claude`, i.e. the symlink chain into the store and `~/nix-config` resolved instead of erroring.
-- **Provider discovery.** `./result/bin/sb-default exec bash -c 'omp models | grep -E "^[a-z-]+ \("'`. Lists the reachable providers, including `mp (50)` when the magpie forward is up.
+- **Config resolves.** `./result/bin/sb-default exec bash -c 'test -r /root/.omp/agent/config.yml && test -r /root/.omp/agent/models.yml'`. Both read-only configs are readable; models use the generated guest configuration.
+- **Provider discovery.** `./result/bin/sb-default exec omp models mp --json`. Reports the models served by the host through microsandbox's native host network; no proxy or guest-side service is required.
 - **TUI starts clean.** `.agents/skills/verify-agent-sandbox/scripts/drive-tui.sh > artifacts/verify/omp-in-guest-tui.txt 2>&1`. The captured stream contains the version banner and no `FFF init failed: fff native library not found` line. Grep proof: `grep -c "FFF init failed" artifacts/verify/omp-in-guest-tui.txt` returns `0`.
 - **Guest-native plugin binary.** `./result/bin/sb-default exec bash -c 'ls /root/.omp/plugins/node_modules/@ff-labs/'`. Shows `fff-bin-linux-arm64-gnu` (Linux) and no `fff-bin-darwin-arm64`.
 - **Proof.** Keep `artifacts/verify/omp-in-guest-tui.txt` together with the `omp models` output.

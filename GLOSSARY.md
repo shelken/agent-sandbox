@@ -1,37 +1,42 @@
 # agent-sandbox
 
-在 microsandbox 微 VM 上声明式构建 agent 运行环境的仓库：一台 mac 一个常驻 Linux VM，多 agent 进程共享。
+在 microsandbox 微 VM 上构建声明式 agent 运行环境的仓库：一台 mac 一个常驻 Linux VM，多 agent 进程共享。
 
 ## Language
 
 **机器（machine）**:
-`machines/` 下一个 attr，描述一台沙箱 VM 的全部差异（挂载、资源、网络、工具、provision）。`nix build .#sb-<名>` 产出对应的 sb CLI。
-_Avoid_: 主机、host（host 特指跑 VM 的 mac 宿主）
+对应 `machines/<名>.yaml` 原生沙箱配置文件与 `machines/default.nix` 中的工具链声明。`nix build .#sb-<名>` 产出对应的 `sb` CLI。
+_Avoid_: 实例、profile
 
 **宿主（host）**:
-跑 microsandbox 与 sb CLI 的 mac。guest 通过 `host.microsandbox.internal` 访问其服务。
+运行 microsandbox 与 `sb` CLI 的 macOS 机器。guest 通过 `host.microsandbox.internal` 访问其服务。
+_Avoid_: 主机、真机
+
+**guest**:
+微虚拟机内部的 Linux 环境，即 agent 实际运行的环境。
+_Avoid_: 容器、sandbox 内部
 
 **基底（base image）**:
-VM 的 OCI 镜像（如 ubuntu），msb 在 create 时固化，换基底必须 `rm` 重建。
+VM 的 OCI 镜像（如 `ubuntu`），msb 在创建沙箱时固化。
+_Avoid_: 系统盘、rootfs
 
 **内容层**:
-guest 里 omp 本体及其依赖的来源——宿主 `/nix/store` 只读直挂（ADR 0012）。不自建 closure。
-_Avoid_: closure、闭包（已被 0012 取代的旧方案用语）
+guest 里 omp 本体及其依赖的来源：宿主 `/nix/store` 只读挂载（ADR 0003），零拷贝继承工具链。
+_Avoid_: 闭包打包
 
 **配置层**:
-guest 里 omp 配置的来源——`~/nix-config` 只读挂载 + Home Manager 软链，改 nix-config 即时生效。
+guest 内部应用配置与 skills 的解析来源：nix-config 导出的只读纯配置树（`sandbox-config`）与 `~/.agents` 符号链接链。
 
-**provision**:
-`sb up` 后在 VM 内执行的初始化脚本（装插件、端口转发）。由 wrapper 显式调用，与 msb conf 的 `scripts`（只安装不执行）不同。
+**状态卷**:
+一台 VM 独占的 ext4 命名磁盘卷，保存 omp 数据库、session、记忆、凭据、缓存和 Linux 插件。独立于 VM 生命周期，不与宿主或其他 VM 共同写入（ADR 0005）。
 
-**netRule**:
-追加式网络放行规则（`--net-rule allow@<ip>`），区别于 YAML `allow`（非空即切 deny-by-default）。
+**session 迁移**:
+使用 omp 原生 `pack/unpack/moved` 转移会话及其所有权。迁移后双方不共同写入同一个 JSONL；源副本再次接续时分叉。
 
 **sb CLI**:
-`packages/wrapper.nix` 生成的 `sb-<机器名>` 命令，是操作 VM 的唯一入口（up/exec/shell/ssh/serve/status/down/rm）。
+由 Nix 构建产出的 `sb-<机器名>` 管理工具，负责沙箱生命周期调度（up/exec/shell/ssh/serve/status/down/rm）。
+_Avoid_: 管理器、wrapper 脚本
 
 **接入**:
-一次 `sb exec` 或 `sb shell` 会话（带 nix 工具 PATH）。`sb ssh` 是运维通道，不带工具。多 agent = 同一 VM 的多个接入，共享资源上限。
-
-**stamp**:
-provision 写下的已装插件版本标记文件，spec 变更时触发重装。
+一次 `sb exec` 或 `sb shell` 调用会话。多 agent 并发即同一沙箱 VM 的多次接入。
+_Avoid_: 外部连接、长链接

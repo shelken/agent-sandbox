@@ -8,7 +8,7 @@ and cleanup.
 ## Baseline preconditions
 
 - Build the wrapper: `nix build .#sb-default --accept-flake-config`.
-- Boot the VM with `./result/bin/sb-default up` (idempotent; also runs provision).
+- Create the private disk volume once, then boot with `./result/bin/sb-default up` (idempotent; no plugin installation or forwarding service).
 - Run the doctor block from SKILL.md and require: VM `running`, `omp --version` printing
   `omp/18.x.x`, `config.yml` readable, and `@ff-labs/fff-bin-linux-arm64-gnu` present.
 - Store proofs under `artifacts/verify/`.
@@ -20,9 +20,7 @@ and cleanup.
 - Route non-interactive work through `./result/bin/sb-default exec <cmd>`.
 - Route the omp TUI through `.agents/skills/verify-agent-sandbox/scripts/drive-tui.sh`, which
   gives the guest a PTY; plain `exec` never renders the TUI.
-- Distinguish expected environment differences from defects: `mp` provider models depend on
-  the host magpie forward (`127.0.0.1:3425`), and `fallback chain ... unknown model` warnings
-  also appear on the host, so they are not sandbox regressions.
+- `mp` uses the host service through `host.microsandbox.internal`; the generated guest model file preserves the host's original configuration. Provider availability still depends on the service being running.
 
 ## Proof and skip reporting
 
@@ -43,10 +41,8 @@ behavior, then uses exactly four H2 sections in this order: `Sub-features`,
 
 ## Features
 
-- [VM lifecycle](./vm-lifecycle.md) covers build, up/down/rm, status, and provision re-run.
+- [VM lifecycle](./vm-lifecycle.md) covers build, up/down/rm, status, and named-volume persistence.
 - [In-guest omp](./omp-in-guest.md) covers omp availability, config resolution, and TUI start.
-- [Host state and config mounts](./mounts.md) covers which host paths reach the guest and which
-  stay out.
-- [Network policy](./network-policy.md) covers public egress, the precise internal allows, and
-  the host-magpie forward.
+- [State isolation and config mounts](./mounts.md) covers private state, read-only host configuration, and session migration.
+- [Network policy](./network-policy.md) covers public egress, internal allows, and native host-service access.
 - [SSH access](./ssh-access.md) covers the native session and the external serve path.
