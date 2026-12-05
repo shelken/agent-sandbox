@@ -26,7 +26,7 @@ GITHUB_REPO_RE = re.compile(
 )
 TERMINAL_STATUSES = frozenset({"pr_opened", "completed", "failed"})
 REMOTE_PATH_EXPORT = (
-    'export PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:'
+    'export PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-$(id -un)}/bin:'
     '/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:'
     '$HOME/.local/share/mise/shims:$PATH"'
 )
@@ -60,6 +60,29 @@ def validate_task_id(task_id: str) -> str:
     if not ID_RE.fullmatch(task_id):
         raise SbError(f"非法任务 ID: {task_id}")
     return task_id
+
+
+_BAD_REF_CHARS = set("~^:?*[\\")
+
+
+def validate_git_ref_name(name: str, label: str) -> str:
+    if (
+        not name
+        or name.startswith("-")
+        or name.startswith("/")
+        or name.endswith("/")
+        or name.startswith(".")
+        or name.endswith(".")
+        or name.endswith(".lock")
+        or "//" in name
+        or ".." in name
+        or "@{" in name
+        or name == "@"
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in _BAD_REF_CHARS for ch in name)
+        or any(part.startswith(".") or part.endswith(".lock") for part in name.split("/"))
+    ):
+        raise SbError(f"非法的 {label} 名称: {name}")
+    return name
 
 
 def local_short_hostname() -> str:
@@ -163,13 +186,13 @@ def _build_prompt(task_text: str, mode: str, base: str, branch: str) -> str:
 
 def _extract_pr_title(prompt_text: str) -> str:
     for line in prompt_text.splitlines():
-        cleaned = line.strip()
+        cleaned = re.sub(r"^#+\s*", "", line.strip()).strip()
         if cleaned:
             return cleaned[:70]
     return "Delegated task"
 
 
-def _take_opt_value(args: list[str], idx: int, flag: str) -> tuple[str, int]:
+def take_opt_value(args: list[str], idx: int, flag: str) -> tuple[str, int]:
     if idx + 1 >= len(args):
         raise SbError(f"参数 {flag} 缺少取值")
     return args[idx + 1], idx + 2
@@ -234,11 +257,16 @@ def _dispatch_payload(cfg: Config, payload: dict[str, Any]) -> dict[str, Any]:
     task_text = str(payload["task"])
     if not task_text.strip():
         raise SbError("任务描述不能为空")
+    base = validate_git_ref_name(str(payload["base"]), "base")
+    branch = validate_git_ref_name(str(payload["branch"]), "branch")
 
     tdir = task_dir_path(cfg, task_id)
     if os.path.exists(tdir):
         raise SbError(f"任务目录已存在: {task_id}")
-    os.makedirs(tdir, exist_ok=True)
+    root = tasks_root(cfg)
+    os.makedirs(root, exist_ok=True)
+    tmp_dir = os.path.join(root, f".{task_id}.tmp-{secrets.token_hex(4)}")
+    os.makedirs(tmp_dir)
 
     meta = {
         "id": task_id,
@@ -246,8 +274,8 @@ def _dispatch_payload(cfg: Config, payload: dict[str, Any]) -> dict[str, Any]:
         "mode": mode,
         "repo": str(payload["repo"]),
         "owner_repo": payload.get("owner_repo"),
-        "base": str(payload["base"]),
-        "branch": str(payload["branch"]),
+        "base": base,
+        "branch": branch,
         "agent": agent,
         "status": "queued",
         "reason": None,
@@ -258,10 +286,15 @@ def _dispatch_payload(cfg: Config, payload: dict[str, Any]) -> dict[str, Any]:
         "finished_at": None,
         "timings": {"fetch_s": None, "agent_s": None, "deliver_s": None},
     }
-    prompt_path = os.path.join(tdir, "prompt.md")
-    with open(prompt_path, "w", encoding="utf-8") as f:
-        f.write(_build_prompt(task_text, mode, meta["base"], meta["branch"]))
-    _write_json_atomic(os.path.join(tdir, "meta.json"), meta)
+    try:
+        prompt_path = os.path.join(tmp_dir, "prompt.md")
+        with open(prompt_path, "w", encoding="utf-8") as f:
+            f.write(_build_prompt(task_text, mode, meta["base"], meta["branch"]))
+        _write_json_atomic(os.path.join(tmp_dir, "meta.json"), meta)
+        os.rename(tmp_dir, tdir)
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
     worker_cmd = [sys.executable, "-P", "-m", "sb", "_delegate", "worker", task_id]
     if sys.platform == "darwin" and os.path.isfile("/usr/bin/caffeinate") and os.access("/usr/bin/caffeinate", os.X_OK):
@@ -354,9 +387,24 @@ def _run_worker(cfg: Config, msb: Msb, task_id: str) -> int:
             os.makedirs(os.path.dirname(bare_path), exist_ok=True)
             with flock(lock_path, 300):
                 if not os.path.isdir(bare_path):
-                    r_clone = run_logged(["git", "clone", "--bare", meta["repo"], bare_path])
-                    if r_clone.returncode != 0:
-                        return finish("failed", "fetch_failed")
+                    tmp_bare = f"{bare_path}.tmp-{task_id}"
+                    shutil.rmtree(tmp_bare, ignore_errors=True)
+                    try:
+                        r_clone = run_logged(["git", "clone", "--bare", meta["repo"], tmp_bare])
+                        if r_clone.returncode != 0:
+                            shutil.rmtree(tmp_bare, ignore_errors=True)
+                            return finish("failed", "fetch_failed")
+                        r_cfg = run_logged(
+                            ["git", "-C", tmp_bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+                        )
+                        if r_cfg.returncode != 0:
+                            shutil.rmtree(tmp_bare, ignore_errors=True)
+                            return finish("failed", "fetch_failed")
+                        os.rename(tmp_bare, bare_path)
+                    except BaseException:
+                        shutil.rmtree(tmp_bare, ignore_errors=True)
+                        raise
+                else:
                     r_cfg = run_logged(
                         ["git", "-C", bare_path, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
                     )
@@ -408,18 +456,20 @@ def _run_worker(cfg: Config, msb: Msb, task_id: str) -> int:
 
             cur_branch = run_logged(["git", "-C", work_dir, "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
             if cur_branch != branch:
-                log_line(f"warn: HEAD is on {cur_branch!r}, expected {branch!r}")
+                log_line(f"error: HEAD is on {cur_branch!r}, expected {branch!r}")
+                meta["timings"]["deliver_s"] = round(time.monotonic() - t_deliver, 3)
+                return finish("failed", "branch_changed")
             remote_branch = run_logged(["git", "-C", work_dir, "ls-remote", "--exit-code", "--heads", "origin", branch])
             if remote_branch.returncode == 0:
                 log_line(f"warn: remote branch origin/{branch} already exists")
 
-            rev_count_res = run_logged(["git", "-C", work_dir, "rev-list", "--count", f"origin/{base}..HEAD"])
+            rev_count_res = run_logged(["git", "-C", work_dir, "rev-list", "--count", f"origin/{base}..refs/heads/{branch}"])
             commit_count = int(rev_count_res.stdout.strip() or "0") if rev_count_res.returncode == 0 else 0
             if commit_count <= 0:
                 meta["timings"]["deliver_s"] = round(time.monotonic() - t_deliver, 3)
                 return finish("failed", "agent_failed" if agent_proc.returncode != 0 else "no_commits")
 
-            r_push = run_logged(["git", "-C", work_dir, "push", "origin", branch])
+            r_push = run_logged(["git", "-C", work_dir, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}"])
             if r_push.returncode != 0:
                 meta["timings"]["deliver_s"] = round(time.monotonic() - t_deliver, 3)
                 return finish("failed", "push_failed")
@@ -526,7 +576,7 @@ def _wait_local_task(cfg: Config, task_id: str, timeout_s: float, interval_s: fl
         time.sleep(min(interval_s, max(0.05, remaining)))
 
 
-def _format_table(headers: list[str], rows: list[list[str]]) -> str:
+def format_table(headers: list[str], rows: list[list[str]]) -> str:
     widths = [len(h) for h in headers]
     for row in rows:
         for i, cell in enumerate(row):
@@ -610,31 +660,31 @@ def _cmd_run(cfg: Config, args: list[str]) -> int:
             print(DELEGATE_USAGE)
             return 0
         if a == "--node":
-            node, i = _take_opt_value(args, i, a)
+            node, i = take_opt_value(args, i, a)
         elif a == "--repo":
-            repo_opt, i = _take_opt_value(args, i, a)
+            repo_opt, i = take_opt_value(args, i, a)
         elif a == "--base":
-            base_opt, i = _take_opt_value(args, i, a)
+            base_opt, i = take_opt_value(args, i, a)
         elif a == "--branch":
-            branch_opt, i = _take_opt_value(args, i, a)
+            branch_opt, i = take_opt_value(args, i, a)
         elif a == "--agent":
-            agent, i = _take_opt_value(args, i, a)
+            agent, i = take_opt_value(args, i, a)
         elif a == "--mode":
-            mode, i = _take_opt_value(args, i, a)
+            mode, i = take_opt_value(args, i, a)
         elif a == "--wait":
             wait_flag = True
             i += 1
         elif a == "--timeout":
-            raw, i = _take_opt_value(args, i, a)
+            raw, i = take_opt_value(args, i, a)
             timeout_s = _parse_positive_float(raw, a)
         elif a == "--interval":
-            raw, i = _take_opt_value(args, i, a)
+            raw, i = take_opt_value(args, i, a)
             interval_s = _parse_positive_float(raw, a)
         elif a == "--json":
             as_json = True
             i += 1
         elif a in ("-f", "--file"):
-            file_opt, i = _take_opt_value(args, i, a)
+            file_opt, i = take_opt_value(args, i, a)
         elif a == "--":
             positionals.extend(args[i + 1 :])
             break
@@ -673,13 +723,13 @@ def _cmd_run(cfg: Config, args: list[str]) -> int:
     auto_repo = repo_opt is None
     raw_repo = _derive_local_repo() if auto_repo else str(repo_opt)
     norm_repo, owner_repo = normalize_repo(raw_repo, mode)
-    base = base_opt if base_opt is not None else _derive_local_base()
+    base = validate_git_ref_name(base_opt if base_opt is not None else _derive_local_base(), "--base")
 
     if auto_repo:
         _check_base_pushed(base)
 
     task_id = generate_task_id()
-    branch = branch_opt or f"delegate/{task_id}"
+    branch = validate_git_ref_name(branch_opt or f"delegate/{task_id}", "--branch")
     payload = {
         "id": task_id,
         "node": node,
@@ -737,7 +787,7 @@ def _cmd_ls(cfg: Config, args: list[str]) -> int:
     while i < len(args):
         a = args[i]
         if a == "--node":
-            node, i = _take_opt_value(args, i, a)
+            node, i = take_opt_value(args, i, a)
         elif a == "--json":
             as_json = True
             i += 1
@@ -760,7 +810,7 @@ def _cmd_ls(cfg: Config, args: list[str]) -> int:
         else:
             result = "report" if status == "completed" else "-"
         rows.append([str(t.get("id") or "-"), mode, status, reason, branch, result])
-    print(_format_table(["ID", "MODE", "STATUS", "REASON", "BRANCH", "RESULT"], rows))
+    print(format_table(["ID", "MODE", "STATUS", "REASON", "BRANCH", "RESULT"], rows))
     return 0
 
 
@@ -772,7 +822,7 @@ def _cmd_log(cfg: Config, args: list[str]) -> int:
     while i < len(args):
         a = args[i]
         if a == "--node":
-            node, i = _take_opt_value(args, i, a)
+            node, i = take_opt_value(args, i, a)
         elif a == "--json":
             as_json = True
             i += 1
@@ -816,12 +866,12 @@ def _cmd_wait(cfg: Config, args: list[str]) -> int:
     while i < len(args):
         a = args[i]
         if a == "--node":
-            node, i = _take_opt_value(args, i, a)
+            node, i = take_opt_value(args, i, a)
         elif a == "--timeout":
-            raw, i = _take_opt_value(args, i, a)
+            raw, i = take_opt_value(args, i, a)
             timeout_s = _parse_positive_float(raw, a)
         elif a == "--interval":
-            raw, i = _take_opt_value(args, i, a)
+            raw, i = take_opt_value(args, i, a)
             interval_s = _parse_positive_float(raw, a)
         elif a == "--json":
             as_json = True
@@ -888,10 +938,10 @@ def cmd_internal(cfg: Config, msb: Msb, args: list[str]) -> int:
         while i < len(rest):
             a = rest[i]
             if a == "--timeout":
-                raw, i = _take_opt_value(rest, i, a)
+                raw, i = take_opt_value(rest, i, a)
                 timeout_s = _parse_positive_float(raw, a)
             elif a == "--interval":
-                raw, i = _take_opt_value(rest, i, a)
+                raw, i = take_opt_value(rest, i, a)
                 interval_s = _parse_positive_float(raw, a)
             else:
                 raise SbError(f"未知参数: {a}")

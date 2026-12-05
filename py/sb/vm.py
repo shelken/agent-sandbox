@@ -61,9 +61,9 @@ def desired(cfg: Config) -> Desired:
         roots.append(os.path.realpath(r))
 
     if not os.path.isdir(os.path.join(cfg.publish_dir, "current")):
-        raise SbError(f"沙箱配置尚未发布：{cfg.publish_dir}/current 不存在，先执行 just hm")
+        raise SbError(f"沙箱配置尚未发布：{cfg.publish_dir}/current 不存在，请先发布沙箱配置")
     if not os.path.isdir(cfg.mise_host_dir):
-        raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，先执行 just hm")
+        raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
 
     mounts: list[Any] = [
         {"named": ceiling.volume_name, "target": cfg.guest_data_dir},

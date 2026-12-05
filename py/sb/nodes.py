@@ -12,11 +12,13 @@ from typing import Any
 from . import delegate, vm
 from .config import Config
 from .errors import SbError
+from .locks import LockTimeout, flock
 from .msb import Msb
 
 NODES_USAGE = """用法:
 sb nodes [--node N] [--json]
-sb gc [--node N] [--days 7] [--all-repos] [--dry-run] [--json]"""
+sb gc [--node N] [--days 7] [--all-repos] [--dry-run] [--json]
+  --node N        目标节点（sb gc 默认使用配置的 defaultNode，传 local 清理本机）"""
 
 
 def _dir_size_bytes(path: str) -> int:
@@ -76,12 +78,6 @@ def _parse_days(raw: str) -> int | float:
     if val < 0:
         raise SbError(f"参数 --days 不能为负数，收到: {raw}")
     return int(val) if val.is_integer() else val
-
-
-def _take_opt_value(args: list[str], idx: int, flag: str) -> tuple[str, int]:
-    if idx + 1 >= len(args):
-        raise SbError(f"参数 {flag} 缺少取值")
-    return args[idx + 1], idx + 2
 
 
 def collect_local_node(cfg: Config, msb: Msb, node_name: str = "local") -> dict[str, Any]:
@@ -158,17 +154,6 @@ def _query_remote_node(node: str) -> dict[str, Any]:
     data["node"] = node
     data["reachable"] = True
     return data
-
-
-def _format_table(headers: list[str], rows: list[list[str]]) -> str:
-    widths = [len(h) for h in headers]
-    for row in rows:
-        for i, cell in enumerate(row):
-            widths[i] = max(widths[i], len(cell))
-    lines = ["  ".join(h.ljust(widths[i]) for i, h in enumerate(headers)).rstrip()]
-    for row in rows:
-        lines.append("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
-    return "\n".join(lines)
 
 
 def _find_bare_repos(repos_root: str) -> list[str]:
@@ -251,56 +236,66 @@ def gc_local(
                     ts = now
 
             eligible = (days == 0) or ((now - ts) > max_age_s)
+            if not meta and (now - ts) < 60:
+                eligible = False
             if not eligible:
                 if bare_path:
                     referenced_repos.add(os.path.realpath(bare_path))
                 continue
 
-            reclaimed_bytes += _dir_size_bytes(task_dir)
-            removed_tasks.append(task_id)
-
+            task_bytes = _dir_size_bytes(task_dir)
             if not dry_run:
                 work_dir = os.path.join(task_dir, "work")
                 if os.path.isdir(work_dir) and bare_path and os.path.isdir(bare_path):
-                    subprocess.run(
-                        ["git", "-C", bare_path, "worktree", "remove", "--force", work_dir],
-                        capture_output=True,
-                        text=True,
-                    )
-                    branch = meta.get("branch")
-                    if isinstance(branch, str) and branch:
-                        subprocess.run(
-                            ["git", "-C", bare_path, "branch", "-D", branch],
-                            capture_output=True,
-                            text=True,
-                        )
+                    try:
+                        with flock(f"{bare_path}.lock", 30):
+                            subprocess.run(
+                                ["git", "-C", bare_path, "worktree", "remove", "--force", work_dir],
+                                capture_output=True,
+                                text=True,
+                            )
+                            branch = meta.get("branch")
+                            if isinstance(branch, str) and branch:
+                                subprocess.run(
+                                    ["git", "-C", bare_path, "branch", "-D", branch],
+                                    capture_output=True,
+                                    text=True,
+                                )
+                    except LockTimeout:
+                        referenced_repos.add(os.path.realpath(bare_path))
+                        continue
                 shutil.rmtree(task_dir)
+
+            reclaimed_bytes += task_bytes
+            removed_tasks.append(task_id)
 
     bare_repos = _find_bare_repos(repos_root)
     for bare_path in bare_repos:
         if not dry_run:
-            subprocess.run(["git", "-C", bare_path, "worktree", "prune"], capture_output=True, text=True)
+            try:
+                with flock(f"{bare_path}.lock", 0):
+                    subprocess.run(["git", "-C", bare_path, "worktree", "prune"], capture_output=True, text=True)
+            except LockTimeout:
+                continue
 
     if all_repos:
         for bare_path in bare_repos:
             if os.path.realpath(bare_path) in referenced_repos:
                 continue
-            repo_size = _dir_size_bytes(bare_path)
             lock_path = f"{bare_path}.lock"
-            if os.path.isfile(lock_path):
-                try:
-                    repo_size += os.path.getsize(lock_path)
-                except OSError:
-                    pass
-            reclaimed_bytes += repo_size
-            removed_repos.append(os.path.relpath(bare_path, repos_root))
-            if not dry_run:
-                shutil.rmtree(bare_path)
-                if os.path.exists(lock_path):
-                    try:
-                        os.unlink(lock_path)
-                    except OSError:
-                        pass
+            if dry_run:
+                reclaimed_bytes += _dir_size_bytes(bare_path)
+                removed_repos.append(os.path.relpath(bare_path, repos_root))
+                continue
+            try:
+                with flock(lock_path, 0):
+                    if not os.path.isdir(bare_path):
+                        continue
+                    reclaimed_bytes += _dir_size_bytes(bare_path)
+                    shutil.rmtree(bare_path)
+                    removed_repos.append(os.path.relpath(bare_path, repos_root))
+            except LockTimeout:
+                continue
 
     return {
         "node": node_name,
@@ -322,7 +317,7 @@ def cmd_nodes(cfg: Config, msb: Msb, args: list[str]) -> int:
             print(NODES_USAGE)
             return 0
         if a == "--node":
-            target_node, i = _take_opt_value(args, i, a)
+            target_node, i = delegate.take_opt_value(args, i, a)
         elif a == "--json":
             as_json = True
             i += 1
@@ -377,12 +372,12 @@ def cmd_nodes(cfg: Config, msb: Msb, args: list[str]) -> int:
         vm_disk = _format_bytes(int(disk.get("msb_home_bytes", 0)) + int(disk.get("mise_layer_bytes", 0)))
         rows.append([name, "yes", vm_status, spec, ctx, tasks_col, delegate_disk, vm_disk])
 
-    print(_format_table(["NODE", "REACHABLE", "VM", "SPEC", "CTX", "TASKS(RUN/ALL)", "DELEGATE_DISK", "VM_DISK"], rows))
+    print(delegate.format_table(["NODE", "REACHABLE", "VM", "SPEC", "CTX", "TASKS(RUN/ALL)", "DELEGATE_DISK", "VM_DISK"], rows))
     return 0
 
 
 def cmd_gc(cfg: Config, msb: Msb, args: list[str]) -> int:
-    node = "local"
+    node = cfg.delegate_default_node
     days: int | float = 7
     all_repos = False
     dry_run = False
@@ -394,9 +389,9 @@ def cmd_gc(cfg: Config, msb: Msb, args: list[str]) -> int:
             print(NODES_USAGE)
             return 0
         if a == "--node":
-            node, i = _take_opt_value(args, i, a)
+            node, i = delegate.take_opt_value(args, i, a)
         elif a == "--days":
-            raw, i = _take_opt_value(args, i, a)
+            raw, i = delegate.take_opt_value(args, i, a)
             days = _parse_days(raw)
         elif a == "--all-repos":
             all_repos = True
@@ -464,7 +459,7 @@ def cmd_internal(cfg: Config, msb: Msb, args: list[str]) -> int:
         while i < len(rest):
             a = rest[i]
             if a == "--days":
-                raw, i = _take_opt_value(rest, i, a)
+                raw, i = delegate.take_opt_value(rest, i, a)
                 days = _parse_days(raw)
             elif a == "--all-repos":
                 all_repos = True

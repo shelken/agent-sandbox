@@ -77,7 +77,7 @@ class Config:
             host_credentials=nix["host_credentials"],
             host_secret_files=nix["host_secret_files"],
             snapshot_cmd=tuple(nix["snapshot_cmd"]),
-            delegate_default_node=delegate.get("default_node", "yuuko"),
+            delegate_default_node=delegate.get("default_node") or "local",
             delegate_nodes=tuple(delegate.get("nodes", ())),
             delegate_root_dir=delegate.get("root_dir") or os.path.join(home, "Code", ".delegate"),
             home=home,

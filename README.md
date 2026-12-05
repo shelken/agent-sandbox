@@ -14,7 +14,7 @@
 - `py/sb/`：宿主 Python CLI（仅用标准库）
 - `py/test_*.py`：离线单元测试与集成测试（基于 fake `msb`/`ssh`/`gh`）
 - `guest/`：guest 侧隔离脚本（`launcher.sh`、`plan.sh`、`netns.sh`、`registry.sh`、`layout.sh`、`guest-status.sh`、`sync-guest.sh`）
-- `skills/sb-delegate/`：宿主 Agent 使用 `sb delegate` / `sb nodes` / `sb gc` 的触发技能（供 `nix-config` 登记到 `shelken.dev.ai.skills`）
+- `skills/sb-delegate/`：宿主 Agent 调用 `sb delegate` / `sb nodes` / `sb gc` 的技能定义
 - `e2e/smoke.sh`：一次性 `MSB_HOME` 端到端冒烟测试
 
 ## 作为 Flake Input 接入

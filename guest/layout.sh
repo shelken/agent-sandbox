@@ -91,7 +91,7 @@ reject_reserved_target() {
 require_published() {
   local file="$1"
   if [[ ! -f "$file" ]]; then
-    echo "[-] 错误: 发布目录缺少清单：$file（发布目录来自旧版本，重新发布配置后重试：just hm）" >&2
+    echo "[-] 错误: 发布目录缺少清单：$file（发布目录来自旧版本，请重新发布沙箱配置后重试）" >&2
     exit 1
   fi
 }
@@ -163,7 +163,7 @@ prepare_declared_layout() {
     fi
     declared_dst dst "$t"
     if ! mount_root_of root "$dst"; then
-      echo "[-] 错误: 声明配置 $t 不在任何可写根或 .config/ 下（发布清单不一致，重新发布配置后重试：just hm）" >&2
+      echo "[-] 错误: 声明配置 $t 不在任何可写根或 .config/ 下（发布清单不一致，请重新发布沙箱配置后重试）" >&2
       exit 1
     fi
     p="${dst%/*}"

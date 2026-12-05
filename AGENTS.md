@@ -7,6 +7,7 @@
 - `py/sb/`：宿主 Python CLI（仅使用 Python 标准库）
 - `py/test_*.py`、`py/testenv.py`：宿主离线单测与集成测试
 - `guest/`：guest 内执行的 shell 脚本（`launcher.sh`、`plan.sh`、`netns.sh`、`registry.sh`、`layout.sh`、`guest-status.sh`、`sync-guest.sh`）
+- `skills/`：宿主 Agent 使用 `sb` 委派能力的技能定义（`skills/sb-delegate/SKILL.md`）
 - `e2e/smoke.sh`：端到端隔离冒烟脚本
 - `flake.nix`：对外导出 `lib.mkSb`、`lib.guest`、`packages`、`checks`、`devShells`
 

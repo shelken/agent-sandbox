@@ -22,6 +22,13 @@ DELEGATE_FAKE_MSB = (
         '                    _f.write(spec.get("content", "hello\\n"))\n'
         '                _sp.run(["git", "-C", work_cwd, "add", "."], check=True)\n'
         '                _sp.run(["git", "-C", work_cwd, "commit", "-q", "-m", spec.get("commit_msg", "agent commit")], check=True)\n'
+        '            elif spec.get("mode") == "switch_branch":\n'
+        '                _sp.run(["git", "-C", work_cwd, "checkout", "-q", "-b", "rogue-branch"], check=True)\n'
+        '                p = os.path.join(work_cwd, "rogue.txt")\n'
+        '                with open(p, "w", encoding="utf-8") as _f:\n'
+        '                    _f.write("rogue\\n")\n'
+        '                _sp.run(["git", "-C", work_cwd, "add", "."], check=True)\n'
+        '                _sp.run(["git", "-C", work_cwd, "commit", "-q", "-m", "rogue commit"], check=True)\n'
         '            if spec.get("stdout"):\n'
         '                print(spec["stdout"])\n'
         '            if spec.get("stderr"):\n'
@@ -105,7 +112,7 @@ class DelegateEnv:
         self.routes_file.write_text(
             json.dumps(
                 {
-                    "yuuko": {
+                    "worker-1": {
                         "HOME": str(self.remote.home),
                         "SB_CONFIG_FILE": str(self.remote.config_file),
                         "FAKE_MSB_STATE": str(self.remote.state),
@@ -321,6 +328,24 @@ class DelegateValidationTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 1)
                 self.assertIn("非法任务 ID", r.stderr)
 
+    def test_rejects_invalid_base_and_branch_names(self):
+        for flag, bad in (("--base", "-f"), ("--base", "a..b"), ("--branch", "--force"), ("--branch", "bad/branch.lock")):
+            with self.subTest(flag=flag, bad=bad):
+                r = self.d.local.sb(
+                    "delegate",
+                    "run",
+                    "--node",
+                    "local",
+                    "--repo",
+                    "https://github.com/acme/demo.git",
+                    flag,
+                    bad,
+                    "task",
+                    cwd=self.d.work_repo,
+                )
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("非法", r.stderr)
+
 
 class DelegateEndToEndTest(unittest.TestCase):
     def setUp(self):
@@ -329,7 +354,7 @@ class DelegateEndToEndTest(unittest.TestCase):
 
     def test_pr_mode_local_and_remote_ssh_end_to_end(self):
         long_title = "修复用户登录页面在特定输入下的空指针异常并且补充完整的端到端回归测试覆盖所有边界条件确保不会再次出现类似问题"
-        for node, target in (("local", self.d.local), ("yuuko", self.d.remote)):
+        for node, target in (("local", self.d.local), ("worker-1", self.d.remote)):
             with self.subTest(node=node):
                 branch = f"feat/test-{node}"
                 self.d.set_agent(
@@ -354,7 +379,7 @@ class DelegateEndToEndTest(unittest.TestCase):
                     "--timeout",
                     "30",
                     "--json",
-                    f"\n  {long_title}\n更多细节行",
+                    f"\n  # {long_title}\n更多细节行",
                     cwd=self.d.work_repo,
                 )
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -402,8 +427,36 @@ class DelegateEndToEndTest(unittest.TestCase):
                 self.assertIn("worker start", log_data["log"])
 
         ssh_calls = self.d.ssh_calls()
-        self.assertTrue(any(c["node"] == "yuuko" and "BatchMode=yes" in c["opts"] for c in ssh_calls))
+        self.assertTrue(any(c["node"] == "worker-1" and "BatchMode=yes" in c["opts"] for c in ssh_calls))
         self.assertTrue(any("ServerAliveInterval=30" in c["opts"] for c in ssh_calls))
+
+    def test_pr_mode_fails_when_agent_switches_branch(self):
+        self.d.set_agent(self.d.local, mode="switch_branch", stdout="switched", rc=0)
+        r = self.d.local.sb(
+            "delegate",
+            "run",
+            "--node",
+            "local",
+            "--branch",
+            "feat/expected",
+            "--wait",
+            "--interval",
+            "0.05",
+            "--json",
+            "stay on branch",
+            cwd=self.d.work_repo,
+        )
+        self.assertEqual(r.returncode, 1)
+        meta = json.loads(r.stdout)["meta"]
+        self.assertEqual(meta["status"], "failed")
+        self.assertEqual(meta["reason"], "branch_changed")
+        self.assertEqual(self.d.gh_calls(self.d.local), [])
+        pushed = subprocess.run(
+            ["git", "-C", str(self.d.origin), "rev-parse", "--verify", "refs/heads/feat/expected"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(pushed.returncode, 0)
 
     def test_pr_mode_no_commits_marks_failed_and_keeps_worktree(self):
         self.d.set_agent(self.d.local, mode="noop", stdout="nothing changed", rc=0)
@@ -487,8 +540,8 @@ class NodesAndGcTest(unittest.TestCase):
     def test_nodes_aggregates_local_remote_and_unreachable_nodes(self):
         self.d.local.write_config(
             delegate={
-                "default_node": "yuuko",
-                "nodes": ["yuuko", "offline-node"],
+                "default_node": "worker-1",
+                "nodes": ["worker-1", "offline-node"],
                 "root_dir": str(self.d.local.home / "Code" / ".delegate"),
             }
         )
@@ -499,7 +552,7 @@ class NodesAndGcTest(unittest.TestCase):
             "delegate",
             "run",
             "--node",
-            "yuuko",
+            "worker-1",
             "--mode",
             "report",
             "--wait",
@@ -513,16 +566,16 @@ class NodesAndGcTest(unittest.TestCase):
         r_json = self.d.local.sb("nodes", "--json")
         self.assertEqual(r_json.returncode, 0, r_json.stderr)
         nodes = {n["node"]: n for n in json.loads(r_json.stdout)}
-        self.assertEqual(set(nodes.keys()), {"local", "yuuko", "offline-node"})
+        self.assertEqual(set(nodes.keys()), {"local", "worker-1", "offline-node"})
 
         self.assertTrue(nodes["local"]["reachable"])
         self.assertEqual(nodes["local"]["vm"]["status"], "Running")
         self.assertEqual(nodes["local"]["delegate"]["tasks_total"], 0)
 
-        self.assertTrue(nodes["yuuko"]["reachable"])
-        self.assertEqual(nodes["yuuko"]["vm"]["status"], "Running")
-        self.assertEqual(nodes["yuuko"]["delegate"]["tasks_total"], 1)
-        self.assertGreater(nodes["yuuko"]["disk"]["repos_bytes"], 0)
+        self.assertTrue(nodes["worker-1"]["reachable"])
+        self.assertEqual(nodes["worker-1"]["vm"]["status"], "Running")
+        self.assertEqual(nodes["worker-1"]["delegate"]["tasks_total"], 1)
+        self.assertGreater(nodes["worker-1"]["disk"]["repos_bytes"], 0)
 
         self.assertFalse(nodes["offline-node"]["reachable"])
         self.assertIn("Could not resolve", nodes["offline-node"]["error"])
@@ -530,7 +583,7 @@ class NodesAndGcTest(unittest.TestCase):
         r_table = self.d.local.sb("nodes")
         self.assertEqual(r_table.returncode, 0, r_table.stderr)
         self.assertIn("NODE", r_table.stdout)
-        self.assertIn("yuuko", r_table.stdout)
+        self.assertIn("worker-1", r_table.stdout)
         self.assertIn("offline-node", r_table.stdout)
 
     def test_gc_dry_run_expired_worktree_active_guard_and_all_repos(self):
@@ -593,7 +646,7 @@ class NodesAndGcTest(unittest.TestCase):
             )
         )
 
-        dry = self.d.local.sb("gc", "--days", "7", "--dry-run", "--json")
+        dry = self.d.local.sb("gc", "--node", "local", "--days", "7", "--dry-run", "--json")
         self.assertEqual(dry.returncode, 0, dry.stderr)
         dry_data = json.loads(dry.stdout)
         self.assertTrue(dry_data["dry_run"])
@@ -601,7 +654,7 @@ class NodesAndGcTest(unittest.TestCase):
         self.assertGreater(dry_data["reclaimed_bytes"], 0)
         self.assertTrue((tasks_root / old_id).is_dir())
 
-        real = self.d.local.sb("gc", "--days", "7", "--json")
+        real = self.d.local.sb("gc", "--node", "local", "--days", "7", "--json")
         self.assertEqual(real.returncode, 0, real.stderr)
         real_data = json.loads(real.stdout)
         self.assertEqual(real_data["removed_tasks"], [old_id])
@@ -611,7 +664,7 @@ class NodesAndGcTest(unittest.TestCase):
 
         bare_repo = self.d.local.home / "Code" / ".delegate" / "repos" / "github.com" / "acme" / "demo.git"
         self.assertTrue(bare_repo.is_dir())
-        keep_repo = self.d.local.sb("gc", "--days", "0", "--all-repos", "--json")
+        keep_repo = self.d.local.sb("gc", "--node", "local", "--days", "0", "--all-repos", "--json")
         self.assertEqual(keep_repo.returncode, 0, keep_repo.stderr)
         keep_data = json.loads(keep_repo.stdout)
         self.assertEqual(keep_data["removed_tasks"], [recent_id])
@@ -623,13 +676,46 @@ class NodesAndGcTest(unittest.TestCase):
         running_meta["finished_at"] = "2020-01-01T00:00:02Z"
         (running_dir / "meta.json").write_text(json.dumps(running_meta))
 
-        clean_all = self.d.local.sb("gc", "--days", "0", "--all-repos", "--json")
+        clean_all = self.d.local.sb("gc", "--node", "local", "--days", "0", "--all-repos", "--json")
         self.assertEqual(clean_all.returncode, 0, clean_all.stderr)
         all_data = json.loads(clean_all.stdout)
         self.assertEqual(all_data["removed_tasks"], [running_id])
         self.assertEqual(all_data["removed_repos"], ["github.com/acme/demo.git"])
         self.assertFalse(bare_repo.exists())
-        self.assertFalse(Path(f"{bare_repo}.lock").exists())
+
+    def test_gc_uses_default_node_and_skips_locked_repo(self):
+        import fcntl
+
+        self.d.set_agent(self.d.remote, mode="noop", stdout="ok", rc=0)
+        r_remote = self.d.local.sb(
+            "delegate",
+            "run",
+            "--mode",
+            "report",
+            "--wait",
+            "--interval",
+            "0.05",
+            "--json",
+            "remote task for default gc",
+            cwd=self.d.work_repo,
+        )
+        self.assertEqual(r_remote.returncode, 0, r_remote.stderr)
+        remote_id = json.loads(r_remote.stdout)["meta"]["id"]
+
+        bare_repo = self.d.remote.home / "Code" / ".delegate" / "repos" / "github.com" / "acme" / "demo.git"
+        lock_file = Path(f"{bare_repo}.lock")
+        fd = os.open(lock_file, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            res = self.d.local.sb("gc", "--days", "0", "--all-repos", "--json")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            self.assertEqual(data["node"], "worker-1")
+            self.assertEqual(data["removed_tasks"], [remote_id])
+            self.assertEqual(data["removed_repos"], [])
+            self.assertTrue(bare_repo.is_dir())
+        finally:
+            os.close(fd)
 
 
 if __name__ == "__main__":
