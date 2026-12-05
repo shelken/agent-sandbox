@@ -1,2 +1,5 @@
+__pycache__/
+*.pyc
 result
-artifacts/
+result-*
+.DS_Store

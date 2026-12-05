@@ -1,0 +1,2 @@
+class SbError(Exception):
+    pass

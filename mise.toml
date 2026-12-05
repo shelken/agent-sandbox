@@ -1,0 +1,7 @@
+[tasks.setup]
+description = "首次环境初始化"
+run = "prek install"
+
+[tasks.test]
+description = "运行宿主 CLI 离线单元测试"
+run = "cd py && nix shell nixpkgs#python3 nixpkgs#bash nixpkgs#jq nixpkgs#yq-go nixpkgs#git -c python3 -m unittest discover -v"

@@ -1,6 +1,17 @@
-## rules
+# agent-sandbox
 
-- 禁止在vm中使用apt等等操作安装包
-- omp源码在本地 {kaiyuan} 目录下
-- 挂载目录时禁止挂载db类文件 例如 omp的数据目录的db; 会互相冲突
-- 禁止任何奇怪的解决方式, 尽量查文档使用使用工具自带的方式, 例如某个方案落地过程发现方案根本无法实现应该停下重新和用户决策方案, 而不是临时换用其他方式, 任何用户没有同意过的临时解决方案都被禁止
+基于 microsandbox 的 Agent 沙箱 CLI（`sb`）与 guest 隔离脚本独立仓库。
+
+## 布局
+
+- `py/sb/`：宿主 Python CLI（仅使用 Python 标准库）
+- `py/test_*.py`、`py/testenv.py`：宿主离线单测与集成测试
+- `guest/`：guest 内执行的 shell 脚本（`launcher.sh`、`plan.sh`、`netns.sh`、`registry.sh`、`layout.sh`、`guest-status.sh`、`sync-guest.sh`）
+- `e2e/smoke.sh`：端到端隔离冒烟脚本
+- `flake.nix`：对外导出 `lib.mkSb`、`lib.guest`、`packages`、`checks`、`devShells`
+
+## 约束
+
+- `py/sb/` 仅使用 Python 标准库，不引入第三方 Python 依赖
+- 变更后运行 `mise run test`（或 `nix flake check`）确认所有宿主测试与契约测试通过
+- 公开仓库，不得包含个人敏感信息、私有域名或设备运行环境数据

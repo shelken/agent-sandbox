@@ -1,0 +1,7 @@
+repos:
+  # prek 内置实现, 不联网、不建环境
+  - repo: builtin
+    hooks:
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-merge-conflict
