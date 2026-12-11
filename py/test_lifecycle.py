@@ -219,6 +219,7 @@ class LifecycleTest(unittest.TestCase):
             envs = [e for e in env_args(call) if e.startswith("MISE_URL_REPLACEMENTS=")]
             self.assertEqual([json.loads(e.split("=", 1)[1]) for e in envs], [rules])
             self.assertIn("NPM_CONFIG_REGISTRY=https://mirror.example/registry.npmjs.org", env_args(call))
+            self.assertIn("PNPM_CONFIG_REGISTRY=https://mirror.example/registry.npmjs.org", env_args(call))
 
 
 class RunTest(unittest.TestCase):
@@ -237,12 +238,25 @@ class RunTest(unittest.TestCase):
         self.assertEqual(len(envs), 1)
         self.assertEqual(json.loads(envs[0].split("=", 1)[1]), rules)
         self.assertIn("NPM_CONFIG_REGISTRY=https://mirror.example/registry.npmjs.org", env_args(self.launcher_call()))
+        self.assertIn("PNPM_CONFIG_REGISTRY=https://mirror.example/registry.npmjs.org", env_args(self.launcher_call()))
 
     def test_icache_off_leaves_the_context_without_a_rewrite(self):
         r = self.e.sb("run", "true")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(any(e.startswith("MISE_URL_REPLACEMENTS=") for e in env_args(self.launcher_call())))
         self.assertFalse(any(e.startswith("NPM_CONFIG_REGISTRY=") for e in env_args(self.launcher_call())))
+        self.assertFalse(any(e.startswith("PNPM_CONFIG_REGISTRY=") for e in env_args(self.launcher_call())))
+
+    def test_npmrc_parsing_handles_semicolon_quotes_and_last_wins(self):
+        (self.e.tmp / "npmrc").write_text(
+            "; comment\n"
+            'registry="https://old.example/npm/"\n'
+            "registry = 'https://new.example/npm/'\n"
+        )
+        r = self.e.sb("run", "true")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("NPM_CONFIG_REGISTRY=https://new.example/npm/", env_args(self.launcher_call()))
+        self.assertIn("PNPM_CONFIG_REGISTRY=https://new.example/npm/", env_args(self.launcher_call()))
 
     def test_run_hands_context_id_plan_and_command_to_the_launcher(self):
         r = self.e.sb("run", "git", "status")
