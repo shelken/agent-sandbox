@@ -27,6 +27,7 @@ class Config:
     mise_host_dir: str
     mise_guest_mount: str
     mise_url_replacements_file: str
+    npm_rc_file: str
     host_credentials: bool
     host_secret_files: Mapping[str, str]
     snapshot_cmd: tuple[str, ...]
@@ -74,6 +75,7 @@ class Config:
             mise_host_dir=nix["mise"]["host_dir"],
             mise_guest_mount=nix["mise"]["guest_mount"],
             mise_url_replacements_file=nix["mise"]["url_replacements_file"],
+            npm_rc_file=nix.get("npm_rc_file", ""),
             host_credentials=nix["host_credentials"],
             host_secret_files=nix["host_secret_files"],
             snapshot_cmd=tuple(nix["snapshot_cmd"]),

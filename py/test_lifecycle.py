@@ -218,6 +218,7 @@ class LifecycleTest(unittest.TestCase):
         for call in syncs:
             envs = [e for e in env_args(call) if e.startswith("MISE_URL_REPLACEMENTS=")]
             self.assertEqual([json.loads(e.split("=", 1)[1]) for e in envs], [rules])
+            self.assertIn("NPM_CONFIG_REGISTRY=https://mirror.example/registry.npmjs.org", env_args(call))
 
 
 class RunTest(unittest.TestCase):
@@ -235,11 +236,13 @@ class RunTest(unittest.TestCase):
         envs = [e for e in env_args(self.launcher_call()) if e.startswith("MISE_URL_REPLACEMENTS=")]
         self.assertEqual(len(envs), 1)
         self.assertEqual(json.loads(envs[0].split("=", 1)[1]), rules)
+        self.assertIn("NPM_CONFIG_REGISTRY=https://mirror.example/registry.npmjs.org", env_args(self.launcher_call()))
 
     def test_icache_off_leaves_the_context_without_a_rewrite(self):
         r = self.e.sb("run", "true")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(any(e.startswith("MISE_URL_REPLACEMENTS=") for e in env_args(self.launcher_call())))
+        self.assertFalse(any(e.startswith("NPM_CONFIG_REGISTRY=") for e in env_args(self.launcher_call())))
 
     def test_run_hands_context_id_plan_and_command_to_the_launcher(self):
         r = self.e.sb("run", "git", "status")

@@ -128,6 +128,7 @@ class SbEnv:
             "sync_lock": str(self.tmp / "sync.lock"), "host_credentials": False, "host_secret_files": {}, "snapshot_cmd": [],
             "guest": {"config_mount": "/run/sandbox-config", "contexts_dir": "/run/sandbox/contexts", "data_dir": "/data"},
             "mise": {"host_dir": str(self.mise), "guest_mount": "/opt/sandbox-mise", "url_replacements_file": str(self.tmp / "mise-icache.toml")},
+            "npm_rc_file": str(self.tmp / "npmrc"),
             "delegate": {"default_node": "worker-1", "nodes": ["worker-1"], "root_dir": str(self.home / "Code" / ".delegate")},
         }  # fmt: skip
         self.config_file.write_text(json.dumps({**config, **overrides}))
@@ -136,6 +137,7 @@ class SbEnv:
         (self.tmp / "mise-icache.toml").write_text(
             '[settings.url_replacements]\n"regex:^https://github\\\\.com/(.+)" = "https://mirror.example/github.com/$1"\n'
         )
+        (self.tmp / "npmrc").write_text("# 由 nix-icache 生成\nregistry=https://mirror.example/registry.npmjs.org\n")
         return {"regex:^https://github\\.com/(.+)": "https://mirror.example/github.com/$1"}
 
     def close(self):
