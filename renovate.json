@@ -1,5 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
   "timezone": "Asia/Shanghai",
   "schedule": [
     "* 0-3 * * 1"
@@ -30,10 +31,23 @@
   ],
   "packageRules": [
     {
-      "matchManagers": [
-        "github-actions"
-      ],
+      "matchPackageNames": ["jdx/mise"],
+      "dependencyDashboardCategory": "Guest 镜像"
+    },
+    {
+      "matchManagers": ["nix"],
+      "dependencyDashboardCategory": "Nix"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "dependencyDashboardCategory": "GitHub Actions",
+      "pinDigests": true,
       "groupName": "GitHub Actions"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major"],
+      "groupName": null
     }
   ]
 }
