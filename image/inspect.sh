@@ -31,7 +31,10 @@ sudo chroot "$root" /usr/bin/env -i "$(jq -r '.config.Env[] | select(startswith(
   for tool in bash git bwrap ip iptables flock jq awk grep sed find; do
     command -v "$tool"
   done
-  for tool in mise node pi; do
+  mise --version
+  missing=$(mise ls --missing --json)
+  echo "$missing" | jq -e "type == \"object\""
+  for tool in node pi; do
     if command -v "$tool"; then exit 1; fi
   done
   git init -q /tmp/project
