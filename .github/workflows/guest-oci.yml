@@ -1,6 +1,13 @@
-name: Guest OCI experiment
+name: Guest OCI
 
 on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - flake.nix
+      - flake.lock
+      - image/guest.nix
   pull_request:
     paths:
       - flake.nix
@@ -13,20 +20,43 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   guest-oci:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - &install-nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
-      - name: Build and inspect the Linux ARM64 image
+      - &build
+        name: Build and inspect the Linux ARM64 image
         run: |
           archive=$(nix build --no-link --print-out-paths .#guest-image)
           nix shell --inputs-from . nixpkgs#skopeo nixpkgs#umoci -c bash image/inspect.sh "$archive"
+
+  publish:
+    if: >-
+      github.repository == 'shelken/agent-sandbox' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *checkout
+      - *install-nix
+      - *build
+      - name: Push the inspected image to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: nix shell --inputs-from . nixpkgs#skopeo -c bash image/publish.sh

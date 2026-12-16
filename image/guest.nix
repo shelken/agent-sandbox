@@ -37,6 +37,7 @@ pkgs.dockerTools.buildLayeredImage {
     mkdir -p root tmp run var dev
     chmod 1777 tmp
   '';
+  config.Labels."org.opencontainers.image.source" = "https://github.com/shelken/agent-sandbox";
   config.Env = [
     "PATH=/bin:/sbin:/usr/bin"
     "HOME=/root"
