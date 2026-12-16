@@ -30,7 +30,11 @@ trap cleanup EXIT INT TERM HUP
 
 net_up "$CURRENT_SLOT"
 
-prepare_declared_layout "$OTHER_CONTEXTS_COUNT"
+if [[ -n "${SB_CONFIG_MOUNT:-}" ]]; then
+  prepare_declared_layout "$OTHER_CONTEXTS_COUNT"
+else
+  LAYOUT_ARGS=(--tmpfs "$HOME")
+fi
 release_slot_lock
 
 BWRAP_ARGS=(
@@ -48,10 +52,12 @@ BWRAP_ARGS=(
   --ro-bind /nix/store /nix/store
   --ro-bind-try /.msb/tls /.msb/tls
   --bind "$SB_DATA_DIR" "$SB_DATA_DIR"
-  --bind "$SB_MISE_LAYER" "$SB_MISE_LAYER"
-  --ro-bind "$SB_CONFIG_MOUNT" "$SB_CONFIG_MOUNT"
-  "${LAYOUT_ARGS[@]}"
 )
+
+if [[ -n "${SB_CONFIG_MOUNT:-}" ]]; then
+  BWRAP_ARGS+=(--bind "$SB_MISE_LAYER" "$SB_MISE_LAYER" --ro-bind "$SB_CONFIG_MOUNT" "$SB_CONFIG_MOUNT")
+fi
+BWRAP_ARGS+=("${LAYOUT_ARGS[@]}")
 
 IMPORTS_DIR="$CURRENT_CTX_DIR/imports"
 for entry in "${PLAN_IMPORT_STAGES[@]}"; do

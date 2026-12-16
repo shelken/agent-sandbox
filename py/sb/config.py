@@ -10,6 +10,7 @@ from .ceiling import Ceiling
 from .errors import SbError
 
 VM_NAME = "sb-main"
+RUNTIME_MOUNT = "/opt/sb/runtime"
 
 
 @dataclass(frozen=True)
@@ -20,7 +21,8 @@ class Config:
     launcher: str
     guest_status: str
     sync_lock: str
-    guest_sync: str
+    guest_sync: str | None
+    runtime_dir: str | None
     guest_config_mount: str
     guest_contexts_dir: str
     guest_data_dir: str
@@ -53,16 +55,34 @@ class Config:
     def load(env: Mapping[str, str] = os.environ) -> "Config":
         path = env.get("SB_CONFIG_FILE")
         if not path:
-            raise SbError("缺少 SB_CONFIG_FILE：sb 必须经 Nix 打包的入口运行")
+            raise SbError("缺少 SB_CONFIG_FILE，请指定 sb 配置文件")
         with open(path, encoding="utf-8") as f:
             nix = json.load(f)
-        msb_config = env.get("MSB_CONFIG_PATH") or nix["msb_config"]
-        msb_home = env.get("MSB_HOME") or nix["msb_home"]
+        msb_config = env.get("MSB_CONFIG_PATH") or nix.get("msb_config")
+        msb_home = env.get("MSB_HOME") or nix.get("msb_home")
+        if not msb_home or not msb_config:
+            raise SbError("请在 sb 配置中指定 msb_home 和 msb_config，或设置 MSB_HOME 和 MSB_CONFIG_PATH")
+        runtime_dir = None
+        if nix.get("runtime") == "standalone":
+            runtime_dir = os.path.realpath(os.path.join(msb_home, "runtime"))
+            nix.update(
+                launcher=f"{RUNTIME_MOUNT}/standalone.sh",
+                guest_status=f"{RUNTIME_MOUNT}/guest-status.sh",
+                guest_sync=None,
+                guest={"config_mount": "", "contexts_dir": "/run/sb/contexts", "data_dir": "/var/lib/sb"},
+                publish_dir="",
+                sync_lock="",
+                mise={"host_dir": "", "guest_mount": "", "url_replacements_file": ""},
+                host_credentials=False,
+                host_secret_files={},
+                snapshot_cmd=[],
+            )
         guest = nix["guest"]
         home = env.get("HOME", "")
         delegate = nix.get("delegate") or {}
         return Config(
             msb_home=msb_home,
+            runtime_dir=runtime_dir,
             policy_yaml=nix["policy_yaml"],
             publish_dir=nix["publish_dir"],
             launcher=nix["launcher"],

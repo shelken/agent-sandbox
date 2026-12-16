@@ -87,6 +87,8 @@ def trust(cfg: Config, msb: Msb, args: list[str]) -> int:
 def sync_cmd(cfg: Config, msb: Msb, args: list[str]) -> int:
     if args:
         raise SbError("sb sync 不接受参数")
+    if not cfg.guest_sync:
+        raise SbError("独立 Guest 未配置 mise 工具与插件同步")
     vm.ensure_running(cfg, msb)
     print(f"[sb] 正在沙箱 {VM_NAME} 内执行工具与插件补齐 (sb sync)...", file=sys.stderr)
     return sync.run_locked(cfg, msb)

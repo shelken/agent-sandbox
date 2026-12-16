@@ -8,10 +8,11 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterator
 
 from . import sync
-from .config import VM_NAME, Config
+from .config import RUNTIME_MOUNT, VM_NAME, Config
 from .errors import SbError
 from .locks import LockTimeout, flock
 from .msb import Msb
@@ -52,6 +53,21 @@ class Desired:
         return {**self.conf, "mounts": mounts}
 
 
+def publish_runtime(directory: str) -> None:
+    source = Path(__file__).resolve().parents[2] / "guest"
+    target = Path(directory)
+    target.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in ("standalone", "plan", "netns", "registry", "layout", "launcher", "guest-status"):
+        script = source / f"{name}.sh"
+        dest = target / script.name
+        content = script.read_bytes()
+        if dest.exists() and dest.read_bytes() == content:
+            continue
+        with tempfile.NamedTemporaryFile(dir=target, delete=False) as tmp:
+            tmp.write(content)
+        os.replace(tmp.name, dest)
+
+
 def desired(cfg: Config) -> Desired:
     ceiling = cfg.ceiling
 
@@ -60,18 +76,20 @@ def desired(cfg: Config) -> Desired:
         os.makedirs(r, exist_ok=True)
         roots.append(os.path.realpath(r))
 
-    if not os.path.isdir(os.path.join(cfg.publish_dir, "current")):
-        raise SbError(f"沙箱配置尚未发布：{cfg.publish_dir}/current 不存在，请先发布沙箱配置")
-    if not os.path.isdir(cfg.mise_host_dir):
-        raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
-
-    mounts: list[Any] = [
-        {"named": ceiling.volume_name, "target": cfg.guest_data_dir},
-        "/nix/store:/nix/store:ro,stat-virt=relaxed",
-        f"{os.path.realpath(cfg.publish_dir)}:{cfg.guest_config_mount}:ro,stat-virt=relaxed",
-        f"{_MISE_PLACEHOLDER}:{cfg.mise_guest_mount}:rw",
-        *[f"{r}:{r}" for r in roots],
-    ]
+    mounts: list[Any] = [{"named": ceiling.volume_name, "target": cfg.guest_data_dir}]
+    if cfg.runtime_dir:
+        mounts.append(f"{cfg.runtime_dir}:{RUNTIME_MOUNT}:ro,stat-virt=relaxed")
+    else:
+        if not os.path.isdir(os.path.join(cfg.publish_dir, "current")):
+            raise SbError(f"沙箱配置尚未发布：{cfg.publish_dir}/current 不存在，请先发布沙箱配置")
+        if not os.path.isdir(cfg.mise_host_dir):
+            raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
+        mounts.extend([
+            "/nix/store:/nix/store:ro,stat-virt=relaxed",
+            f"{os.path.realpath(cfg.publish_dir)}:{cfg.guest_config_mount}:ro,stat-virt=relaxed",
+            f"{_MISE_PLACEHOLDER}:{cfg.mise_guest_mount}:rw",
+        ])
+    mounts.extend(f"{r}:{r}" for r in roots)
     conf: dict[str, Any] = {
         "image": ceiling.image,
         "cpus": ceiling.cpus,
@@ -129,6 +147,8 @@ def ensure_running(cfg: Config, msb: Msb) -> None:
 
 def _ensure_locked(cfg: Config, msb: Msb) -> None:
     want = desired(cfg)
+    if cfg.runtime_dir:
+        publish_runtime(cfg.runtime_dir)
     fp = want.fingerprint
 
     if msb.capture("volume", "inspect", want.volume).returncode != 0:
@@ -146,6 +166,8 @@ def _ensure_locked(cfg: Config, msb: Msb) -> None:
             msb.must(*create, to_stderr=True)
             msb.wait_running(VM_NAME)
             log(f"[sb] 主 VM {VM_NAME} 创建并启动成功")
+            if not cfg.guest_sync:
+                return
             log("[sb] 首次创建自动执行 sb sync 补齐工具...")
             if sync.run_locked(cfg, msb, to_stderr=True) != 0:
                 log("[sb] 首次工具自动补齐未全部完成 (可稍后通过 sb sync 补齐)")

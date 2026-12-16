@@ -17,12 +17,15 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
       pySrc = nixpkgs.lib.fileset.toSource {
-        root = ./py;
-        fileset = ./py/sb;
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./py/sb
+          ./guest
+        ];
       };
 
       lib = {
-        pyRoot = pySrc;
+        pyRoot = "${pySrc}/py";
         guest = {
           launcher = ./guest/launcher.sh;
           plan = ./guest/plan.sh;
@@ -48,7 +51,7 @@
               ${nixpkgs.lib.optionalString (
                 sbConfig != null
               ) ''export SB_CONFIG_FILE="''${SB_TEST_CONFIG:-${sbConfig}}"''}
-              export PYTHONPATH=${pySrc}
+              export PYTHONPATH=${lib.pyRoot}
               exec python3 -P -m sb "$@"
             '';
           };

@@ -1,6 +1,6 @@
 # 路线图
 
-**当前：P0.1 的 ARM64 镜像实验通过 CI，尚待 VM 验收。** [实验 PR #3](https://github.com/shelken/agent-sandbox/pull/3) 已合并。调查和验收清单见 [#1](https://github.com/shelken/agent-sandbox/issues/1)
+**当前：P0.1 的 ARM64 镜像已发布。独立 Guest 启动路径已接入，待真实 VM 验收。** [实验 PR #3](https://github.com/shelken/agent-sandbox/pull/3) 已合并。调查和验收清单见 [#1](https://github.com/shelken/agent-sandbox/issues/1)
 
 ## 演进原则（P0 至 P2）
 
@@ -16,12 +16,14 @@
 
 | 步骤 | 验收条件 | 状态 |
 | --- | --- | --- |
-| P0.1 独立运行 Guest | 不挂载宿主 `/nix/store`。Guest 自带 mise。`sb up`、`sb status` 和 `sb run git status` 均成功且不安装额外工具。相邻项目不可见，私网默认拒绝，命令退出码正确返回 | 进行中，待验证 VM 与脚本挂载 |
+| P0.1 独立运行 Guest | 不挂载宿主 `/nix/store`。Guest 自带 mise。`sb up`、`sb status` 和 `sb run git status` 均成功且不安装额外工具。相邻项目不可见，私网默认拒绝，命令退出码正确返回 | 待 Apple Silicon VM 验收 |
 | P0.2 独立安装与初始化 | 空缓存安装后能诊断缺失依赖、选择项目根并生成配置。重复初始化保留授权和数据，原有 Nix 入口仍可用 | 待确认 |
 | P0.3 跑通一个 Agent | 无凭证可检查工具状态，用户授权后完成一次模型任务。安装中断可重试，停止重启和升级后数据仍在 | 进行中，配置适配已提审，待按需安装与完整验收 |
 | P0.4 将宿主 `sb` CLI 从 Python 迁移到 Rust | 在未安装 Python 的 Mac 上，用 Rust 发布产物从安装、初始化到完成一次 Agent 任务。保留现有 Nix 入口、项目授权和隔离边界 | 目标已确认，P0.3 验收后、P1 前启动 |
 
 **已确认的交付方式：** Nix 构建的 Linux arm64 基础镜像提供运行工具。`sb` CLI 携带配套的 Guest 脚本，在启动时将脚本目录只读挂载到 VM。验收时确认 Guest 无法改写脚本，且仅更新脚本时无需重建或重新拉取基础镜像
+
+**P0.1 验收入口：** 在 Apple Silicon Mac 上准备 Bash、Python 3.11+、Git、jq、yq-go 和 msb，执行 `bash e2e/smoke.sh --standalone`。首次运行需拉取 GHCR 镜像。脚本使用临时配置和独立的 MSB_HOME，结束后清理 VM 和卷，保留镜像缓存。无参数执行仍走原有 Nix 入口
 
 **镜像发布：** `image/guest.nix`、`flake.nix` 或 `flake.lock` 的变更合入 `main` 后，由 [Guest OCI](https://github.com/shelken/agent-sandbox/actions/workflows/guest-oci.yml) 自动构建、检查并发布。也可在该工作流选择 `main` 手动运行。PR 只检查，不发布
 
