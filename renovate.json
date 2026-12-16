@@ -1,0 +1,39 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "timezone": "Asia/Shanghai",
+  "schedule": [
+    "* 0-3 * * 1"
+  ],
+  "automerge": false,
+  "nix": {
+    "enabled": true
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "* 0-3 * * 1"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^image\\/guest\\.nix$/"
+      ],
+      "matchStrings": [
+        "miseVersion = \"(?<currentValue>v\\d+\\.\\d+\\.\\d+)\";\\s+miseSha256 = \"(?<currentDigest>[a-f0-9]{64})\";"
+      ],
+      "depNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions"
+    }
+  ]
+}

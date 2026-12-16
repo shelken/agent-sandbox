@@ -1,10 +1,11 @@
 { pkgs }:
 
 let
-  miseVersion = "2026.11.6";
+  miseVersion = "v2026.12.10";
+  miseSha256 = "082f139671d9595461e7c26f2847b076c55b58823d539265da9aaa85a4e962ad";
   miseBinary = pkgs.fetchurl {
-    url = "https://github.com/jdx/mise/releases/download/v${miseVersion}/mise-v${miseVersion}-linux-arm64-musl";
-    hash = "sha256-Zc4v+OIbuE8RGxhAZyQMgz9GnhjGNRxbz11MQian+t8=";
+    url = "https://github.com/jdx/mise/releases/download/${miseVersion}/mise-${miseVersion}-linux-arm64-musl";
+    sha256 = miseSha256;
   };
   guestMise = pkgs.runCommand "guest-mise-${miseVersion}" { } ''
     install -Dm755 ${miseBinary} "$out/bin/mise"
