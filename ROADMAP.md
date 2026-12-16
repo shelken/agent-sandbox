@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | P0.1 独立运行 Guest | 不挂载宿主 `/nix/store`。Guest 未安装 mise 时，`sb up`、`sb status` 和 `sb run git status` 均成功且不下载 mise。相邻项目不可见，私网默认拒绝，命令退出码正确返回 | 进行中，待验证 VM 与脚本挂载 |
 | P0.2 独立安装与初始化 | 空缓存安装后能诊断缺失依赖、选择项目根并生成配置。重复初始化保留授权和数据，原有 Nix 入口仍可用 | 待确认 |
-| P0.3 跑通一个 Agent | 无凭证可检查工具状态，用户授权后完成一次模型任务。安装中断可重试，停止重启和升级后数据仍在 | 首次运行已确认，实施方案待确认 |
+| P0.3 跑通一个 Agent | 无凭证可检查工具状态，用户授权后完成一次模型任务。安装中断可重试，停止重启和升级后数据仍在 | 进行中，配置适配已提审，待按需安装与完整验收 |
 | P0.4 将宿主 `sb` CLI 从 Python 迁移到 Rust | 在未安装 Python 的 Mac 上，用 Rust 发布产物从安装、初始化到完成一次 Agent 任务。保留现有 Nix 入口、项目授权和隔离边界 | 目标已确认，P0.3 验收后、P1 前启动 |
 
 **已确认的交付方式：** Nix 构建的 Linux arm64 基础镜像提供运行工具。`sb` CLI 携带配套的 Guest 脚本，在启动时将脚本目录只读挂载到 VM。验收时确认 Guest 无法改写脚本，且仅更新脚本时无需重建或重新拉取基础镜像
@@ -28,7 +28,9 @@
 - 发布到 `ghcr.io/shelken/agent-sandbox/guest:sha-<提交号>`。首次发布后在 GitHub Package settings 将可见性设为 Public
 - 检查工作流摘要中的匿名读取结果。确认可公开访问后，另开 PR 将 CLI 的镜像引用固定为 `ghcr.io/shelken/agent-sandbox/guest@sha256:<摘要>`。发布本身不切换用户的镜像
 
-**已确认的交互：** 基础镜像不预装 mise 或 Agent。只有请求的工具需要 mise 时才安装它，后续复用。首次执行 `sb run pi` 时，如果沙箱内缺少 Pi，先提示用户确认。确认后安装并继续本次命令；拒绝则不下载。后续运行复用已安装的 Pi
+**已确认的交互：** 基础镜像不预装 mise 或 Agent。只有请求的工具需要 mise 时才安装它，后续复用。首次执行 `sb run pi` 时，如果沙箱内缺少 Pi，先提示用户确认。一次确认后装齐缺少的依赖并继续本次命令，拒绝则不下载。首次安装和手动更新默认取最新版本，用户指定版本时按指定版本安装。日常运行复用已安装的 Pi
+
+**P0.3 配置适配（审查中）：** [独立入口 #10](https://github.com/shelken/agent-sandbox/pull/10) 接在 [Guest #5](https://github.com/shelken/agent-sandbox/pull/5) 和 [CLI #7](https://github.com/shelken/agent-sandbox/pull/7) 之后。复用发布清单、可写根和已有凭证来源，独立管理 VM 与数据卷。宿主侧已核对配置展开和来源优先级。待 Pi 安装就绪后，从安装 CLI 到完成模型任务统一验收
 
 **P0.1 实验记录：** [ARM64 CI](https://github.com/shelken/agent-sandbox/actions/runs/49623596868/job/152825248780) 用 Nix 构建基础镜像，转成 OCI 后 72 层合计 80.17 MiB。在解包后的文件系统中执行 `git status` 成功。仍需验证真实 VM 中的启动、脚本挂载、项目和网络隔离，以及冷启动耗时与缓存复用
 
