@@ -5,6 +5,10 @@ export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
 export SB_CONTEXTS_DIR=/run/sb/contexts
 export SB_DATA_DIR=/var/lib/sb
+mise_layer=/opt/sandbox-mise
+export MISE_DATA_DIR="$mise_layer/data"
+export MISE_DOWNLOADS_DIR="$MISE_DATA_DIR/downloads"
+export MISE_CACHE_DIR="$mise_layer/cache"
 
 runtime=${BASH_SOURCE[0]%/*}
 if [[ $# == 0 ]]; then
@@ -12,6 +16,7 @@ if [[ $# == 0 ]]; then
     --ro-bind /bin /bin --ro-bind /usr /usr --ro-bind /etc /etc --ro-bind /nix/store /nix/store \
     --dev /dev --proc /proc --tmpfs /tmp --dir "$HOME" \
     --ro-bind "$runtime/mise.toml" /run/mise.toml --ro-bind "$runtime/tools.sh" /run/tools.sh \
+    --ro-bind "$mise_layer" "$mise_layer" \
     --ro-bind-try "$SB_DATA_DIR/mise" "$SB_DATA_DIR/mise" -- bash /run/tools.sh
 fi
 
@@ -27,6 +32,7 @@ source "$runtime/netns.sh"
 source "$runtime/registry.sh"
 source "$runtime/layout.sh"
 if [[ $# -ge 4 ]]; then
+  LAYOUT_ARGS+=(--bind "$mise_layer" "$mise_layer")
   LAYOUT_ARGS+=(--ro-bind "$runtime/mise.toml" /run/mise.toml --ro-bind "$runtime/tools.sh" /run/tools.sh)
   set -- "$1" "$2" "$3" bash /run/tools.sh "${@:4}"
 fi

@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Mapping
 
-from .ceiling import Ceiling, standalone_policy
+from .ceiling import Ceiling, expand_path, standalone_policy
 from .errors import SbError
-from .yamlio import load_mapping, mapping
+from .yamlio import load_mapping, mapping, required
 
 VM_NAME = "sb-main"
 RUNTIME_MOUNT = "/opt/sb/runtime"
@@ -86,6 +86,11 @@ class Config:
         if nix.get("runtime") == "standalone":
             runtime_dir = os.path.realpath(os.path.join(msb_home, "runtime"))
             settings = standalone or {}
+            mise_dir = os.path.join(os.path.dirname(msb_home), "sb-mise", "aarch64-linux")
+            if "mise_host_dir" in settings:
+                mise_dir = expand_path(required(settings, "mise_host_dir", str, "sb"), home)
+                if not os.path.isabs(mise_dir) or os.path.realpath(mise_dir) in ("/", os.path.realpath(home)):
+                    raise SbError("mise_host_dir 必须是 Linux 工具专用目录的绝对路径")
             credentials = settings.get("host_credentials", False)
             if not isinstance(credentials, bool):
                 raise SbError("host_credentials 必须是布尔值")
@@ -103,7 +108,7 @@ class Config:
                 guest={"config_mount": "", "contexts_dir": "/run/sb/contexts", "data_dir": "/var/lib/sb"},
                 publish_dir="",
                 sync_lock="",
-                mise={"host_dir": "", "guest_mount": "", "url_replacements_file": ""},
+                mise={"host_dir": mise_dir, "guest_mount": "/opt/sandbox-mise", "url_replacements_file": ""},
                 host_credentials=credentials,
                 host_secret_files=files,
                 snapshot_cmd=[],

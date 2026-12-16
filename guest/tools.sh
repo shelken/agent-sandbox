@@ -4,8 +4,7 @@ set -euo pipefail
 export MISE_SYSTEM_CONFIG_FILE="${BASH_SOURCE[0]%/*}/mise.toml"
 base="${SB_DATA_DIR:-/var/lib/sb}/mise"
 export MISE_GLOBAL_CONFIG_FILE="$base/config.toml"
-export MISE_DATA_DIR="$base/data"
-export MISE_CACHE_DIR="$base/cache"
+export MISE_SHIMS_DIR="$base/shims"
 export MISE_STATE_DIR="$base/state"
 export MISE_AUTO_INSTALL=0
 

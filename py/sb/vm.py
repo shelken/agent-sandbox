@@ -19,6 +19,7 @@ from .locks import LockTimeout, flock
 from .msb import Msb
 
 _MISE_PLACEHOLDER = "__SB_MISE_HOST__"
+_MISE_SHARED_DIRS = ("data", "cache")
 
 
 def log(msg: str) -> None:
@@ -80,6 +81,9 @@ def desired(cfg: Config) -> Desired:
     mounts: list[Any] = [{"named": ceiling.volume_name, "target": cfg.guest_data_dir}]
     if cfg.runtime_dir:
         mounts.append(f"{cfg.runtime_dir}:{RUNTIME_MOUNT}:ro,stat-virt=relaxed")
+        for name in _MISE_SHARED_DIRS:
+            host = os.path.realpath(os.path.join(cfg.mise_host_dir, name))
+            mounts.append(f"{host}:{cfg.mise_guest_mount}/{name}:rw")
     else:
         if not os.path.isdir(os.path.join(cfg.publish_dir, "current")):
             raise SbError(f"沙箱配置尚未发布：{cfg.publish_dir}/current 不存在，请先发布沙箱配置")
@@ -150,6 +154,8 @@ def ensure_running(cfg: Config, msb: Msb) -> None:
 def _ensure_locked(cfg: Config, msb: Msb) -> None:
     want = desired(cfg)
     if cfg.runtime_dir:
+        for name in _MISE_SHARED_DIRS:
+            os.makedirs(os.path.join(cfg.mise_host_dir, name), mode=0o700, exist_ok=True)
         publish_runtime(cfg.runtime_dir)
         publish_config(cfg, Path(cfg.runtime_dir))
     fp = want.fingerprint
