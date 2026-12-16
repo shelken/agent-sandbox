@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export MISE_SYSTEM_CONFIG_FILE="${BASH_SOURCE[0]%/*}/mise.toml"
+export MISE_SYSTEM_CONFIG_FILE="${MISE_SYSTEM_CONFIG_FILE:-${BASH_SOURCE[0]%/*}/mise.toml}"
 base="${SB_DATA_DIR:-/var/lib/sb}/mise"
-export MISE_GLOBAL_CONFIG_FILE="$base/config.toml"
-export MISE_SHIMS_DIR="$base/shims"
-export MISE_STATE_DIR="$base/state"
+shared="${SB_MISE_LAYER:-$base}"
+export SB_MISE_DATA_DIR="${SB_MISE_DATA_DIR:-$shared/data}"
+export SB_MISE_CACHE_DIR="${SB_MISE_CACHE_DIR:-$shared/cache}"
+export MISE_GLOBAL_CONFIG_FILE="${MISE_GLOBAL_CONFIG_FILE:-$base/config.toml}"
+export MISE_DATA_DIR="${MISE_DATA_DIR:-$SB_MISE_DATA_DIR}"
+export MISE_DOWNLOADS_DIR="${MISE_DOWNLOADS_DIR:-$SB_MISE_DATA_DIR/downloads}"
+export MISE_CACHE_DIR="${MISE_CACHE_DIR:-$base/cache}"
+export MISE_SHIMS_DIR="${MISE_SHIMS_DIR:-$base/shims}"
+export MISE_STATE_DIR="${MISE_STATE_DIR:-$base/state}"
 export MISE_AUTO_INSTALL=0
 
 offline() {
@@ -21,7 +27,8 @@ if [[ $# == 0 ]]; then
 fi
 
 if [[ "$1" == mise ]]; then
-  exec mise "${@:2}"
+  mkdir -p "$MISE_DOWNLOADS_DIR" "$SB_MISE_CACHE_DIR"
+  MISE_CACHE_DIR="$SB_MISE_CACHE_DIR" exec mise "${@:2}"
 fi
 
 activate_tools() {
@@ -52,6 +59,7 @@ if [[ ! -t 0 ]]; then
 fi
 read -r -p "沙箱缺少 $tool。用 mise 安装并继续？[y/N] " answer
 [[ "$answer" == [yY] ]] || exit 1
-mise -C / install -- "$tool"
+mkdir -p "$MISE_DOWNLOADS_DIR" "$SB_MISE_CACHE_DIR"
+MISE_CACHE_DIR="$SB_MISE_CACHE_DIR" mise -C / install -- "$tool"
 activate_tools
 exec -- "$@"

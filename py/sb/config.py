@@ -86,11 +86,20 @@ class Config:
         if nix.get("runtime") == "standalone":
             runtime_dir = os.path.realpath(os.path.join(msb_home, "runtime"))
             settings = standalone or {}
-            mise_dir = os.path.join(os.path.dirname(msb_home), "sb-mise", "aarch64-linux")
-            if "mise_host_dir" in settings:
-                mise_dir = expand_path(required(settings, "mise_host_dir", str, "sb"), home)
-                if not os.path.isabs(mise_dir) or os.path.realpath(mise_dir) in ("/", os.path.realpath(home)):
-                    raise SbError("mise_host_dir 必须是 Linux 工具专用目录的绝对路径")
+            mise = {
+                "host_dir": os.path.join(os.path.dirname(msb_home), "sb-mise", "aarch64-linux"),
+                "guest_mount": "/opt/sandbox-mise",
+                "url_replacements_file": "",
+                **mapping(settings.get("mise"), "mise"),
+            }
+            mise["host_dir"] = expand_path(required(mise, "host_dir", str, "mise"), home)
+            if not os.path.isabs(mise["host_dir"]) or os.path.realpath(mise["host_dir"]) in ("/", os.path.realpath(home)):
+                raise SbError("mise.host_dir 必须是 Linux 工具专用目录的绝对路径")
+            guest_mount = required(mise, "guest_mount", str, "mise")
+            if not os.path.isabs(guest_mount) or os.path.normpath(guest_mount) == "/":
+                raise SbError("mise.guest_mount 必须是绝对路径")
+            replacements = required(mise, "url_replacements_file", str, "mise")
+            mise["url_replacements_file"] = expand_path(replacements, home) if replacements else ""
             credentials = settings.get("host_credentials", False)
             if not isinstance(credentials, bool):
                 raise SbError("host_credentials 必须是布尔值")
@@ -108,7 +117,7 @@ class Config:
                 guest={"config_mount": "", "contexts_dir": "/run/sb/contexts", "data_dir": "/var/lib/sb"},
                 publish_dir="",
                 sync_lock="",
-                mise={"host_dir": mise_dir, "guest_mount": "/opt/sandbox-mise", "url_replacements_file": ""},
+                mise=mise,
                 host_credentials=credentials,
                 host_secret_files=files,
                 snapshot_cmd=[],

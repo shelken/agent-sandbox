@@ -93,7 +93,7 @@ class ContractTest(unittest.TestCase):
             def capture(self, *args):
                 return SimpleNamespace(returncode=0, stdout=r.stdout)
 
-        cfg = SimpleNamespace(guest_status="/fake/guest-status")
+        cfg = SimpleNamespace(guest_status="/fake/guest-status", runtime_dir=None)
         self.assertEqual(missing_tools(cfg, GuestMsb()), ["bun", "npm:@scope/pkg"])
 
     def test_guest_status_fails_when_mise_fails_instead_of_reporting_nothing_missing(self):

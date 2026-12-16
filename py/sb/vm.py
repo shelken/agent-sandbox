@@ -19,7 +19,6 @@ from .locks import LockTimeout, flock
 from .msb import Msb
 
 _MISE_PLACEHOLDER = "__SB_MISE_HOST__"
-_MISE_SHARED_DIRS = ("data", "cache")
 
 
 def log(msg: str) -> None:
@@ -81,19 +80,14 @@ def desired(cfg: Config) -> Desired:
     mounts: list[Any] = [{"named": ceiling.volume_name, "target": cfg.guest_data_dir}]
     if cfg.runtime_dir:
         mounts.append(f"{cfg.runtime_dir}:{RUNTIME_MOUNT}:ro,stat-virt=relaxed")
-        for name in _MISE_SHARED_DIRS:
-            host = os.path.realpath(os.path.join(cfg.mise_host_dir, name))
-            mounts.append(f"{host}:{cfg.mise_guest_mount}/{name}:rw")
     else:
         if not os.path.isdir(os.path.join(cfg.publish_dir, "current")):
             raise SbError(f"沙箱配置尚未发布：{cfg.publish_dir}/current 不存在，请先发布沙箱配置")
-        if not os.path.isdir(cfg.mise_host_dir):
-            raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
         mounts.extend([
             "/nix/store:/nix/store:ro,stat-virt=relaxed",
             f"{os.path.realpath(cfg.publish_dir)}:{cfg.guest_config_mount}:ro,stat-virt=relaxed",
-            f"{_MISE_PLACEHOLDER}:{cfg.mise_guest_mount}:rw",
         ])
+    mounts.append(f"{_MISE_PLACEHOLDER}:{cfg.mise_guest_mount}:rw")
     mounts.extend(f"{r}:{r}" for r in roots)
     conf: dict[str, Any] = {
         "image": ceiling.image,
@@ -127,8 +121,12 @@ def count_contexts(cfg: Config, msb: Msb) -> int:
     return int(out)
 
 
+def guest_env_args(cfg: Config) -> list[str]:
+    return ["-e", f"SB_MISE_LAYER={cfg.mise_guest_mount}"] if cfg.runtime_dir else []
+
+
 def missing_tools(cfg: Config, msb: Msb) -> list[str]:
-    r = msb.capture("exec", VM_NAME, "--", "bash", cfg.guest_status)
+    r = msb.capture("exec", VM_NAME, *guest_env_args(cfg), "--", "bash", cfg.guest_status)
     if r.returncode != 0:
         raise SbError(f"查询 {VM_NAME} 缺失工具失败 (rc={r.returncode})")
     return r.stdout.split()
@@ -152,10 +150,12 @@ def ensure_running(cfg: Config, msb: Msb) -> None:
 
 
 def _ensure_locked(cfg: Config, msb: Msb) -> None:
+    if cfg.runtime_dir:
+        os.makedirs(cfg.mise_host_dir, mode=0o700, exist_ok=True)
+    elif not os.path.isdir(cfg.mise_host_dir):
+        raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
     want = desired(cfg)
     if cfg.runtime_dir:
-        for name in _MISE_SHARED_DIRS:
-            os.makedirs(os.path.join(cfg.mise_host_dir, name), mode=0o700, exist_ok=True)
         publish_runtime(cfg.runtime_dir)
         publish_config(cfg, Path(cfg.runtime_dir))
     fp = want.fingerprint
