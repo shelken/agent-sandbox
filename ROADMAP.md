@@ -1,6 +1,6 @@
 # 路线图
 
-**当前：P0.1 的 ARM64 镜像实验通过 CI，尚待 VM 验收。** [实验 PR #3](https://github.com/shelken/agent-sandbox/pull/3) 待审查，镜像尚未发布。调查和验收清单见 [#1](https://github.com/shelken/agent-sandbox/issues/1)
+**当前：P0.1 的 ARM64 镜像实验通过 CI，尚待 VM 验收。** [实验 PR #3](https://github.com/shelken/agent-sandbox/pull/3) 已合并。调查和验收清单见 [#1](https://github.com/shelken/agent-sandbox/issues/1)
 
 ## P0：在没有 Nix 的 Mac 上运行本地 Agent
 
@@ -13,6 +13,11 @@
 | P0.3 跑通一个 Agent | 无凭证可检查工具状态，用户授权后完成一次模型任务。安装中断可重试，停止重启和升级后数据仍在 | 首次运行已确认，实施方案待确认 |
 
 **已确认的交付方式：** Nix 构建的 Linux arm64 基础镜像提供运行工具。`sb` CLI 携带配套的 Guest 脚本，在启动时将脚本目录只读挂载到 VM。验收时确认 Guest 无法改写脚本，且仅更新脚本时无需重建或重新拉取基础镜像
+
+**镜像发布：** `image/guest.nix`、`flake.nix` 或 `flake.lock` 的变更合入 `main` 后，由 [Guest OCI](https://github.com/shelken/agent-sandbox/actions/workflows/guest-oci.yml) 自动构建、检查并发布。也可在该工作流选择 `main` 手动运行。PR 只检查，不发布
+
+- 发布到 `ghcr.io/shelken/agent-sandbox/guest:sha-<提交号>`。首次发布后在 GitHub Package settings 将可见性设为 Public
+- 检查工作流摘要中的匿名读取结果。确认可公开访问后，另开 PR 将 CLI 的镜像引用固定为 `ghcr.io/shelken/agent-sandbox/guest@sha256:<摘要>`。发布本身不切换用户的镜像
 
 **已确认的交互：** 基础镜像不预装 mise 或 Agent。只有请求的工具需要 mise 时才安装它，后续复用。首次执行 `sb run pi` 时，如果沙箱内缺少 Pi，先提示用户确认。确认后安装并继续本次命令；拒绝则不下载。后续运行复用已安装的 Pi
 
