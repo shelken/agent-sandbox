@@ -1,6 +1,15 @@
 { pkgs }:
 
 let
+  miseVersion = "2026.11.6";
+  miseBinary = pkgs.fetchurl {
+    url = "https://github.com/jdx/mise/releases/download/v${miseVersion}/mise-v${miseVersion}-linux-arm64-musl";
+    hash = "sha256-Zc4v+OIbuE8RGxhAZyQMgz9GnhjGNRxbz11MQian+t8=";
+  };
+  guestMise = pkgs.runCommand "guest-mise-${miseVersion}" { } ''
+    install -Dm755 ${miseBinary} "$out/bin/mise"
+  '';
+
   tools = pkgs.buildEnv {
     name = "sb-guest-tools";
     paths = with pkgs; [
@@ -12,7 +21,7 @@ let
       gnused
       jq
       gitMinimal
-      mise
+      guestMise
       bubblewrap
       iproute2
       iptables
