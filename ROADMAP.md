@@ -16,8 +16,8 @@
 
 | 步骤 | 验收条件 | 状态 |
 | --- | --- | --- |
-| P0.1 独立运行 Guest | 不挂载宿主 `/nix/store`。Guest 自带 mise。`sb up`、`sb status` 和 `sb run git status` 均成功且不安装额外工具。相邻项目不可见，私网默认拒绝，命令退出码正确返回 | 进行中，待验证 VM 与脚本挂载 |
-| P0.2 独立安装与初始化 | 空缓存安装后能诊断缺失依赖、选择项目根并生成配置。重复初始化保留授权和数据，原有 Nix 入口仍可用 | 待确认 |
+| P0.1 独立运行 Guest | 不挂载宿主 `/nix/store`。Guest 自带 mise。`sb up`、`sb status` 和 `sb run git status` 均成功且不安装额外工具。相邻项目不可见，私网默认拒绝，命令退出码正确返回 | 镜像已发布，[独立 Guest #5](https://github.com/shelken/agent-sandbox/pull/5) 已提交草稿，待真实 VM 验收 |
+| P0.2 独立安装与初始化 | 空缓存安装后能运行 `sb doctor` 诊断依赖。无配置时默认使用 `~/Code`，可通过 `config.yaml` 覆盖项目根。重复启动保留授权和数据，原有 Nix 入口仍可用 | [独立 CLI #7](https://github.com/shelken/agent-sandbox/pull/7) 已提交草稿，待首次发布和完整验收 |
 | P0.3 跑通一个 Agent | 无凭证可检查工具状态，用户授权后完成一次模型任务。安装中断可重试，停止重启和升级后数据仍在 | 配置适配与按需安装已提交草稿，待完整验收 |
 | P0.4 将宿主 `sb` CLI 从 Python 迁移到 Rust | 在未安装 Python 的 Mac 上，用 Rust 发布产物从安装、初始化到完成一次 Agent 任务。保留现有 Nix 入口、项目授权和隔离边界 | 目标已确认，P0.3 验收后、P1 前启动 |
 
@@ -36,7 +36,7 @@
 
 **P0.1 实验记录（内置 mise 前）：** [ARM64 CI](https://github.com/shelken/agent-sandbox/actions/runs/49623596868/job/152825248780) 用 Nix 构建基础镜像，转成 OCI 后 72 层合计 80.17 MiB。在解包后的文件系统中执行 `git status` 成功。仍需验证真实 VM 中的启动、脚本挂载、项目和网络隔离，以及冷启动耗时与缓存复用
 
-个人配置、凭证和私网授权留在用户侧。CLI 安装渠道、Agent 安装工具和升级策略待确认
+**P0.2 安装与初始化：** 通过 mise 安装 GitHub Release 中的 Apple Silicon CLI。发布包内含 Python、yq 和 Guest 脚本。缺少 microsandbox 时，交互模式先询问是否安装，非交互模式给出安装提示。个人配置、凭证和私网授权留在用户侧
 
 ## 后续方向（待讨论）
 
