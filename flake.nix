@@ -57,10 +57,16 @@
     {
       inherit lib;
 
-      packages = forAllSystems (pkgs: rec {
-        sb = lib.mkSb { inherit pkgs; };
-        default = sb;
-      });
+      packages = forAllSystems (
+        pkgs:
+        rec {
+          sb = lib.mkSb { inherit pkgs; };
+          default = sb;
+        }
+        // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
+          guest-image = import ./image/guest.nix { inherit pkgs; };
+        }
+      );
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShellNoCC {
