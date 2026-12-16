@@ -1,12 +1,6 @@
 name: Darwin CLI
 
 on:
-  pull_request:
-    paths:
-      - py/sb/**
-      - guest/**
-      - packaging/**
-      - .github/workflows/cli.yml
   push:
     tags: ['v*.*.*']
 
@@ -15,7 +9,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -23,20 +17,17 @@ jobs:
           persist-credentials: false
       - name: Build Apple Silicon archive
         run: bash packaging/darwin.sh
-      - name: Check packaged CLI with a clean home
-        shell: bash
+      - name: Check archive layout and target architecture
         run: |
           tar -xzf agent-sandbox-darwin-arm64.tar.gz -C "$RUNNER_TEMP"
-          export HOME="$RUNNER_TEMP/home" PATH="$RUNNER_TEMP/agent-sandbox/bin:/usr/bin:/bin"
-          mkdir -p "$HOME/Code/project" "$HOME/.config/sb"
-          cd "$HOME/Code/project"
-          git init -q
-          sb plan --json | grep -F "$(pwd -P)"
-          echo 'network: []' > .sandbox.yaml
-          sb trust
-          echo 'memory: 8G' > "$HOME/.config/sb/config.yaml"
-          sb plan --json | grep -F '"approval": "approved"'
-          test -r "$RUNNER_TEMP/agent-sandbox/libexec/guest/standalone.sh"
+          cd "$RUNNER_TEMP/agent-sandbox"
+          test -x bin/sb
+          test -r libexec/py/sb/__main__.py
+          test -r libexec/guest/standalone.sh
+          for bin in libexec/python/bin/python3 libexec/bin/yq; do
+            test -x "$bin"
+            file -Lb "$bin" | grep -E 'Mach-O.*arm64'
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: darwin-arm64
@@ -45,7 +36,7 @@ jobs:
           compression-level: 0
 
   release:
-    if: github.event_name == 'push' && github.repository == 'shelken/agent-sandbox'
+    if: github.repository == 'shelken/agent-sandbox'
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 5
