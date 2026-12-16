@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from .msb import Msb
 from .plan import Plan, resolve_plan
 
 USAGE = """用法:
+sb doctor            检查 Git、全局配置和 microsandbox 宿主环境
 sb up                创建或启动主 VM (sb-main)，已运行且上限一致则复用，上限变化且空闲则重建
 sb down              停止主 VM
 sb rm [--force]       删除主 VM，保留数据卷；有运行中上下文时拒绝，--force 强制删除
@@ -29,7 +31,22 @@ sb nodes [--json]    查看本机与远端节点的 VM、委派任务与磁盘�
 sb gc [--dry-run]    清理节点上过期的委派任务与未引用仓库缓存"""
 
 
+def check_git() -> None:
+    if not shutil.which("git"):
+        raise SbError("找不到 Git，请先安装 Git 并加入 PATH")
+
+
+def doctor(cfg: Config, msb: Msb, args: list[str]) -> int:
+    check_git()
+    if subprocess.run(["git", "--version"]).returncode:
+        raise SbError("Git 无法运行，请检查命令行开发工具")
+    print(f"配置: {cfg.policy_yaml}")
+    print(f"挂载根: {', '.join(cfg.ceiling.mount_roots)}", flush=True)
+    return msb.run("doctor")
+
+
 def _plan(cfg: Config) -> Plan:
+    check_git()
     return resolve_plan(os.getcwd(), cfg.ceiling, cfg.home)
 
 
@@ -166,6 +183,7 @@ def _stage_imports(cfg: Config, msb: Msb, ctx_id: str, p: Plan) -> None:
 
 
 COMMANDS = {
+    "doctor": doctor,
     "up": up,
     "down": down,
     "rm": rm,
@@ -195,7 +213,7 @@ def main(argv: list[str]) -> int:
     try:
         cfg = Config.load()
         return COMMANDS[cmd](cfg, Msb(cfg), args)
-    except SbError as e:
+    except (SbError, OSError, json.JSONDecodeError) as e:
         print(f"[-] 错误: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

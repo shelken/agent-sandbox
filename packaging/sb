@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+root=$(dirname "$(dirname "$(/usr/bin/realpath "$0")")")/libexec
+unset PYTHONHOME
+export PYTHONPATH="$root/py" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export PATH="$root/bin:$PATH"
+exec "$root/python/bin/python3" -P -m sb "$@"

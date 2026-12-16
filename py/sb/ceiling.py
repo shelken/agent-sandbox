@@ -22,6 +22,24 @@ def under(root: str, p: str) -> bool:
     return p == root or p.startswith(root + "/")
 
 
+def standalone_policy(path: str) -> dict[str, Any]:
+    policy: dict[str, Any] = {
+        "image": "ghcr.io/shelken/agent-sandbox/guest:sha-61bac96df0cc33e18778c243d673e87be6b5dcd9",
+        "cpus": 2,
+        "memory": "4G",
+        "volume": {"name": "sb-data", "size": "20G"},
+        "mount_roots": ["~/Code"],
+        "network": {"policy": "public", "allow": ["public", "dns"]},
+    }
+    if not os.path.lexists(path):
+        return policy
+    overrides = load_mapping(path)
+    for key in ("volume", "network"):
+        if key in overrides:
+            overrides[key] = {**policy[key], **required(overrides, key, dict, path)}
+    return {**policy, **overrides}
+
+
 @dataclass(frozen=True)
 class Ceiling:
     image: str
@@ -37,10 +55,13 @@ class Ceiling:
     idle_timeout: str | None
 
     @staticmethod
-    def load(path: str, home: str) -> "Ceiling":
-        if not os.path.isfile(path):
-            raise SbError(f"找不到全局能力上限配置文件: {path}")
-        raw = load_mapping(path)
+    def load(path: str, home: str, *, use_defaults: bool) -> "Ceiling":
+        if use_defaults:
+            raw = standalone_policy(path)
+        else:
+            if not os.path.isfile(path):
+                raise SbError(f"找不到全局能力上限配置文件: {path}")
+            raw = load_mapping(path)
 
         network = dict(required(raw, "network", dict, "sb.yaml"))
         grants = str_list(network.pop("default_grant", None), "sb.yaml 的 network.default_grant")

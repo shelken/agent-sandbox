@@ -49,15 +49,27 @@ class Config:
 
     @cached_property
     def ceiling(self) -> Ceiling:
-        return Ceiling.load(self.policy_yaml, self.home)
+        return Ceiling.load(self.policy_yaml, self.home, use_defaults=not self.msb_env.get("SB_CONFIG_FILE"))
 
     @staticmethod
     def load(env: Mapping[str, str] = os.environ) -> "Config":
         path = env.get("SB_CONFIG_FILE")
-        if not path:
-            raise SbError("缺少 SB_CONFIG_FILE，请指定 sb 配置文件")
-        with open(path, encoding="utf-8") as f:
-            nix = json.load(f)
+        home = env.get("HOME", "")
+        if path:
+            with open(path, encoding="utf-8") as f:
+                nix = json.load(f)
+        else:
+            if not os.path.isabs(home):
+                raise SbError("请将 HOME 设置为用户主目录的绝对路径")
+            config = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+            data = env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+            msb_home = env.get("MSB_HOME") or os.path.join(data, "sb")
+            nix = {
+                "runtime": "standalone",
+                "policy_yaml": os.path.join(config, "sb", "config.yaml"),
+                "msb_home": msb_home,
+                "msb_config": os.path.join(msb_home, "microsandbox.json"),
+            }
         msb_config = env.get("MSB_CONFIG_PATH") or nix.get("msb_config")
         msb_home = env.get("MSB_HOME") or nix.get("msb_home")
         if not msb_home or not msb_config:
@@ -78,7 +90,6 @@ class Config:
                 snapshot_cmd=[],
             )
         guest = nix["guest"]
-        home = env.get("HOME", "")
         delegate = nix.get("delegate") or {}
         return Config(
             msb_home=msb_home,

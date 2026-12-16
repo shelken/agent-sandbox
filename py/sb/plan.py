@@ -63,7 +63,7 @@ def resolve_plan(cwd: str, ceiling: Ceiling, home: str) -> Plan:
     project_root = os.path.realpath(project_root or cwd)
 
     if not _under_any(allowed_roots, project_root):
-        raise SbError(f"当前项目根目录 {project_root} 超出沙箱能力上限 (未落在 sb.yaml mount_roots 挂载根内)")
+        raise SbError(f"当前项目根目录 {project_root} 超出沙箱能力上限，请检查全局配置的 mount_roots")
 
     git_common_dir = ""
     if in_git:

@@ -30,15 +30,34 @@ class Msb:
         self._cfg = cfg
         self._bin: str | None = None
 
+    def _find(self) -> str | None:
+        extra = (os.path.join(self._cfg.home, ".local", "share", "mise", "shims"),) if self._cfg.home else ()
+        return _resolve_executable("msb", extra)
+
     @property
     def bin(self) -> str:
         if self._bin is None:
-            extra = (os.path.join(self._cfg.home, ".local", "share", "mise", "shims"),) if self._cfg.home else ()
-            found = _resolve_executable("msb", extra)
-            if not found:
-                raise SbError("PATH 中没有 msb（用 mise 安装 microsandbox，并确认 mise 已激活）")
-            self._bin = found
+            self._bin = self._find()
+        if not self._bin:
+            raise SbError("找不到 msb，请执行 mise use -g microsandbox")
         return self._bin
+
+    def prepare(self) -> None:
+        self._bin = self._find()
+        if self._bin or not self._cfg.runtime_dir:
+            return
+        if not sys.stdin.isatty() or not sys.stderr.isatty() or not shutil.which("mise"):
+            raise SbError("找不到 msb，请执行 mise use -g microsandbox")
+        print("缺少 msb，执行 mise use -g microsandbox 安装？[y/N] ", file=sys.stderr, end="", flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            raise SbError("已取消，未安装 microsandbox")
+        result = subprocess.run(["mise", "use", "-g", "microsandbox"], cwd=self._cfg.home, stdout=sys.stderr)
+        if result.returncode:
+            raise SbError("安装 microsandbox 失败")
+        resolved = subprocess.run(["mise", "which", "msb"], cwd=self._cfg.home, capture_output=True, text=True)
+        if resolved.returncode or not os.access(resolved.stdout.strip(), os.X_OK):
+            raise SbError("安装后仍找不到 msb，请检查 mise which msb")
+        self._bin = resolved.stdout.strip()
 
     def run(self, *args: str, to_stderr: bool = False) -> int:
         cmd = [self.bin, *args]

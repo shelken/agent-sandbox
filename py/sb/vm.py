@@ -130,6 +130,7 @@ def missing_tools(cfg: Config, msb: Msb) -> list[str]:
 
 
 def ensure(cfg: Config, msb: Msb) -> None:
+    msb.prepare()
     with lifecycle_lock(cfg, "启动/重建"):
         _ensure_locked(cfg, msb)
 
