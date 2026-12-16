@@ -12,6 +12,7 @@ let
       gnused
       jq
       gitMinimal
+      mise
       bubblewrap
       iproute2
       iptables
