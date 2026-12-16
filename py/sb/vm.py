@@ -14,6 +14,7 @@ from typing import Any, Iterator
 from . import sync
 from .config import RUNTIME_MOUNT, VM_NAME, Config
 from .errors import SbError
+from .guest_config import publish_config
 from .locks import LockTimeout, flock
 from .msb import Msb
 
@@ -150,6 +151,7 @@ def _ensure_locked(cfg: Config, msb: Msb) -> None:
     want = desired(cfg)
     if cfg.runtime_dir:
         publish_runtime(cfg.runtime_dir)
+        publish_config(cfg, Path(cfg.runtime_dir))
     fp = want.fingerprint
 
     if msb.capture("volume", "inspect", want.volume).returncode != 0:

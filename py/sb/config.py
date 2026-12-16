@@ -4,10 +4,11 @@ import json
 import os
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Mapping
+from typing import Any, Mapping
 
-from .ceiling import Ceiling
+from .ceiling import Ceiling, standalone_policy
 from .errors import SbError
+from .yamlio import load_mapping, mapping
 
 VM_NAME = "sb-main"
 RUNTIME_MOUNT = "/opt/sb/runtime"
@@ -17,6 +18,7 @@ RUNTIME_MOUNT = "/opt/sb/runtime"
 class Config:
     msb_home: str
     policy_yaml: str
+    standalone: dict[str, Any] | None
     publish_dir: str
     launcher: str
     guest_status: str
@@ -49,34 +51,51 @@ class Config:
 
     @cached_property
     def ceiling(self) -> Ceiling:
-        return Ceiling.load(self.policy_yaml, self.home, use_defaults=not self.msb_env.get("SB_CONFIG_FILE"))
+        if self.standalone is not None:
+            return Ceiling.parse(self.standalone, self.home)
+        if not os.path.isfile(self.policy_yaml):
+            raise SbError(f"找不到全局能力上限配置文件: {self.policy_yaml}")
+        return Ceiling.parse(load_mapping(self.policy_yaml), self.home)
 
     @staticmethod
     def load(env: Mapping[str, str] = os.environ) -> "Config":
         path = env.get("SB_CONFIG_FILE")
         home = env.get("HOME", "")
+        standalone = None
         if path:
             with open(path, encoding="utf-8") as f:
                 nix = json.load(f)
+            msb_config = env.get("MSB_CONFIG_PATH") or nix.get("msb_config")
+            msb_home = env.get("MSB_HOME") or nix.get("msb_home")
         else:
             if not os.path.isabs(home):
                 raise SbError("请将 HOME 设置为用户主目录的绝对路径")
             config = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
             data = env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
-            msb_home = env.get("MSB_HOME") or os.path.join(data, "sb")
-            nix = {
-                "runtime": "standalone",
-                "policy_yaml": os.path.join(config, "sb", "config.yaml"),
-                "msb_home": msb_home,
-                "msb_config": os.path.join(msb_home, "microsandbox.json"),
-            }
-        msb_config = env.get("MSB_CONFIG_PATH") or nix.get("msb_config")
-        msb_home = env.get("MSB_HOME") or nix.get("msb_home")
+            if not os.path.isabs(config) or not os.path.isabs(data):
+                raise SbError("XDG_CONFIG_HOME 和 XDG_DATA_HOME 必须是绝对路径")
+            # Nix 登录环境的 MSB_* 指向另一个同名 VM，独立入口不能重建它。
+            msb_home = os.path.join(data, "sb")
+            msb_config = os.path.join(msb_home, "microsandbox.json")
+            policy = os.path.join(config, "sb", "config.yaml")
+            standalone = standalone_policy(policy)
+            nix = {"runtime": "standalone", "policy_yaml": policy}
         if not msb_home or not msb_config:
             raise SbError("请在 sb 配置中指定 msb_home 和 msb_config，或设置 MSB_HOME 和 MSB_CONFIG_PATH")
         runtime_dir = None
         if nix.get("runtime") == "standalone":
             runtime_dir = os.path.realpath(os.path.join(msb_home, "runtime"))
+            settings = standalone or {}
+            credentials = settings.get("host_credentials", False)
+            if not isinstance(credentials, bool):
+                raise SbError("host_credentials 必须是布尔值")
+            files = mapping(settings.get("host_secret_files"), "host_secret_files")
+            secrets = mapping(settings.get("secrets"), "secrets")
+            for name, file in files.items():
+                if not credentials or name not in secrets:
+                    raise SbError(f"host_secret_files.{name} 需要启用 host_credentials 并声明同名 secret")
+                if not isinstance(file, str) or not os.path.isabs(file):
+                    raise SbError(f"host_secret_files.{name} 必须是绝对路径")
             nix.update(
                 launcher=f"{RUNTIME_MOUNT}/standalone.sh",
                 guest_status=f"{RUNTIME_MOUNT}/guest-status.sh",
@@ -85,8 +104,8 @@ class Config:
                 publish_dir="",
                 sync_lock="",
                 mise={"host_dir": "", "guest_mount": "", "url_replacements_file": ""},
-                host_credentials=False,
-                host_secret_files={},
+                host_credentials=credentials,
+                host_secret_files=files,
                 snapshot_cmd=[],
             )
         guest = nix["guest"]
@@ -95,6 +114,7 @@ class Config:
             msb_home=msb_home,
             runtime_dir=runtime_dir,
             policy_yaml=nix["policy_yaml"],
+            standalone=standalone,
             publish_dir=nix["publish_dir"],
             launcher=nix["launcher"],
             guest_status=nix["guest_status"],

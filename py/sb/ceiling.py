@@ -55,14 +55,7 @@ class Ceiling:
     idle_timeout: str | None
 
     @staticmethod
-    def load(path: str, home: str, *, use_defaults: bool) -> "Ceiling":
-        if use_defaults:
-            raw = standalone_policy(path)
-        else:
-            if not os.path.isfile(path):
-                raise SbError(f"找不到全局能力上限配置文件: {path}")
-            raw = load_mapping(path)
-
+    def parse(raw: dict[str, Any], home: str) -> "Ceiling":
         network = dict(required(raw, "network", dict, "sb.yaml"))
         grants = str_list(network.pop("default_grant", None), "sb.yaml 的 network.default_grant")
         for grant in grants:

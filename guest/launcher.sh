@@ -30,11 +30,7 @@ trap cleanup EXIT INT TERM HUP
 
 net_up "$CURRENT_SLOT"
 
-if [[ -n "${SB_CONFIG_MOUNT:-}" ]]; then
-  prepare_declared_layout "$OTHER_CONTEXTS_COUNT"
-else
-  LAYOUT_ARGS=(--tmpfs "$HOME")
-fi
+prepare_declared_layout "$OTHER_CONTEXTS_COUNT"
 release_slot_lock
 
 BWRAP_ARGS=(
@@ -54,7 +50,7 @@ BWRAP_ARGS=(
   --bind "$SB_DATA_DIR" "$SB_DATA_DIR"
 )
 
-if [[ -n "${SB_CONFIG_MOUNT:-}" ]]; then
+if [[ -n "${SB_MISE_LAYER:-}" ]]; then
   BWRAP_ARGS+=(--bind "$SB_MISE_LAYER" "$SB_MISE_LAYER" --ro-bind "$SB_CONFIG_MOUNT" "$SB_CONFIG_MOUNT")
 fi
 BWRAP_ARGS+=("${LAYOUT_ARGS[@]}")
