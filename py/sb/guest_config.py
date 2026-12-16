@@ -60,11 +60,29 @@ def _copy_pi(source: Path | None, dest: Path) -> None:
     (dest / "writable-roots").write_text(f"{PI_ROOT}\n")
 
 
+def _publish_tools(cfg: Config, runtime: Path, published: Path) -> None:
+    custom = Path(cfg.policy_yaml).with_name("mise.toml")
+    if custom.is_file():
+        content = custom.read_bytes()
+    elif cfg.standalone is not None and published.is_symlink():
+        content = _store_path(published / "mise.toml").read_bytes()
+    else:
+        content = b'[tools]\npi = "latest"\noh-my-pi = "latest"\n'
+
+    dest = runtime / "mise.toml"
+    if dest.is_file() and dest.read_bytes() == content:
+        return
+    with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as tmp:
+        tmp.write(content)
+    Path(tmp.name).replace(dest)
+
+
 def publish_config(cfg: Config, runtime: Path) -> None:
     agents = mapping((cfg.standalone or {}).get("agents"), "agents")
     pi = mapping(agents.get("pi"), "agents.pi")
     home = Path(cfg.home)
     published = home / ".config/sandbox/current"
+    _publish_tools(cfg, runtime, published)
     current = runtime / "config/current"
     manifest = None
     source = None

@@ -24,7 +24,7 @@ def under(root: str, p: str) -> bool:
 
 def standalone_policy(path: str) -> dict[str, Any]:
     policy: dict[str, Any] = {
-        "image": "ghcr.io/shelken/agent-sandbox/guest:sha-61bac96df0cc33e18778c243d673e87be6b5dcd9",
+        "image": "ghcr.io/shelken/agent-sandbox/guest@sha256:e9d091515b0ef429f714596e6e61b7f9a26e3f890fa3725e4c8bf707f735bb22",
         "cpus": 2,
         "memory": "4G",
         "volume": {"name": "sb-data", "size": "20G"},

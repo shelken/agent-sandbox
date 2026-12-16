@@ -58,7 +58,7 @@ def publish_runtime(directory: str) -> None:
     source = Path(__file__).resolve().parents[2] / "guest"
     target = Path(directory)
     target.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in ("standalone", "plan", "netns", "registry", "layout", "launcher", "guest-status"):
+    for name in ("standalone", "plan", "netns", "registry", "layout", "launcher", "tools"):
         script = source / f"{name}.sh"
         dest = target / script.name
         content = script.read_bytes()

@@ -54,7 +54,7 @@ trap cleanup EXIT INT TERM HUP
 
 image=ubuntu
 if [[ "${1:-}" == --standalone ]]; then
-  image=ghcr.io/shelken/agent-sandbox/guest:sha-61bac96df0cc33e18778c243d673e87be6b5dcd9
+  image=ghcr.io/shelken/agent-sandbox/guest@sha256:e9d091515b0ef429f714596e6e61b7f9a26e3f890fa3725e4c8bf707f735bb22
   export PYTHONPATH
   PYTHONPATH="$(resolve "$(dirname "$0")/../py")"
 fi
@@ -159,7 +159,11 @@ if [[ "$image" != ubuntu ]]; then
   report="$(run_sb status)"
   echo "$report"
   grep -Fx '运行状态: idle' <<< "$report"
-  grep -Fx '缺失工具: mise' <<< "$report"
+  grep -Fx '缺失工具: oh-my-pi, pi' <<< "$report"
+  (cd "$PROJ_A" && run_sb run mise --version)
+  rc=0
+  (cd "$PROJ_A" && run_sb run pi --version </dev/null) || rc=$?
+  [[ "$rc" == 1 ]]
   guest 'test -r /opt/sb/runtime/launcher.sh
     if touch /opt/sb/runtime/write-test; then exit 1; fi
     if grep -q " /nix/store " /proc/self/mountinfo; then exit 1; fi

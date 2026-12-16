@@ -98,7 +98,7 @@ class Config:
                     raise SbError(f"host_secret_files.{name} 必须是绝对路径")
             nix.update(
                 launcher=f"{RUNTIME_MOUNT}/standalone.sh",
-                guest_status=f"{RUNTIME_MOUNT}/guest-status.sh",
+                guest_status=f"{RUNTIME_MOUNT}/standalone.sh",
                 guest_sync=None,
                 guest={"config_mount": "", "contexts_dir": "/run/sb/contexts", "data_dir": "/var/lib/sb"},
                 publish_dir="",
