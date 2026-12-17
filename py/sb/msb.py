@@ -52,20 +52,44 @@ class Msb:
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
+    def _find(self) -> str | None:
+        extra = (os.path.join(self._cfg.home, ".local", "share", "mise", "shims"),) if self._cfg.home else ()
+        return _resolve_executable("msb", extra)
+
     @property
     def bin(self) -> str:
         if self._bin is None:
-            extra = (os.path.join(self._cfg.home, ".local", "share", "mise", "shims"),) if self._cfg.home else ()
-            found = _resolve_executable("msb", extra)
+            found = self._find()
             if not found:
-                raise SbError("PATH 中没有 msb（用 mise 安装 microsandbox，并确认 mise 已激活）")
+                raise SbError("找不到 msb，请执行 mise use -g microsandbox")
             self._bin = found
         return self._bin
 
+    def ensure_installed(self) -> None:
+        if self._find() or not self._cfg.runtime_dir:
+            return
+        mise = shutil.which("mise")
+        if not sys.stdin.isatty() or not sys.stderr.isatty() or not mise:
+            raise SbError("找不到 msb，请执行 mise use -g microsandbox")
+        print("缺少 msb，执行 mise use -g microsandbox 安装？[y/N] ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            raise SbError("已取消，未安装 microsandbox")
+        if subprocess.run([mise, "use", "-g", "microsandbox"], cwd=self._cfg.home, stdout=sys.stderr).returncode != 0:
+            raise SbError("安装 microsandbox 失败")
+        r = subprocess.run([mise, "which", "msb"], capture_output=True, text=True)
+        found = r.stdout.strip() if r.returncode == 0 else ""
+        if not found:
+            raise SbError("安装 microsandbox 失败")
+        self._bin = found
+
     def run(self, *args: str, to_stderr: bool = False) -> int:
-        self._ensure_config()
         cmd = [self.bin, *args]
         env = self._cfg.msb_env
+        if args[0] != "doctor":
+            self._ensure_config()
+        elif not self._cfg.msb_config and not os.path.isfile(env["MSB_CONFIG_PATH"]):
+            env = dict(env)
+            env.pop("MSB_CONFIG_PATH")
         if args[0] in ("create", "start") and self._cfg.host_credentials:
             env = {**env, **self._host_secrets()}
             user = os.environ.get("USER", "")
