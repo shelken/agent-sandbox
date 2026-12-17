@@ -1,0 +1,200 @@
+use std::ffi::CStr;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+
+use crate::error::Result;
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    let mut buffer = vec![0u8; bytes];
+    let filled = fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut buffer))
+        .is_ok();
+    if !filled {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or_default();
+        for (index, byte) in buffer.iter_mut().enumerate() {
+            *byte = (nanos >> ((index % 8) * 8)) as u8
+                ^ (std::process::id() as u8).wrapping_add(index as u8);
+        }
+    }
+    buffer.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn utc_format(pattern: &CStr) -> String {
+    let mut time = unsafe { std::mem::zeroed::<libc::tm>() };
+    let mut buffer = [0 as libc::c_char; 32];
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        libc::gmtime_r(&now, &mut time);
+        libc::strftime(buffer.as_mut_ptr(), buffer.len(), pattern.as_ptr(), &time);
+        CStr::from_ptr(buffer.as_ptr())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+pub fn utc_now_iso() -> String {
+    utc_format(c"%Y-%m-%dT%H:%M:%SZ")
+}
+
+pub fn utc_compact_stamp() -> String {
+    utc_format(c"%Y%m%d-%H%M%S")
+}
+
+pub fn exit_code(status: &ExitStatus) -> i32 {
+    status
+        .code()
+        .unwrap_or_else(|| -status.signal().unwrap_or(0))
+}
+
+pub fn is_executable(path: &Path) -> bool {
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+pub fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .map(|directory| directory.join(name))
+        .find(|candidate| is_executable(candidate))
+}
+
+pub fn resolve_executable(name: &str, extra: &[String]) -> Option<PathBuf> {
+    find_in_path(name).or_else(|| {
+        extra
+            .iter()
+            .filter(|directory| !directory.is_empty())
+            .map(|directory| Path::new(directory).join(name))
+            .find(|candidate| is_executable(candidate))
+    })
+}
+
+pub fn real_path(path: &Path) -> String {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real.to_string_lossy().into_owned();
+    }
+    let absolute = std::env::current_dir().unwrap_or_default().join(path);
+    let mut suffix = Vec::new();
+    let mut current = absolute.as_path();
+    while let Some(parent) = current.parent() {
+        if let Ok(real) = fs::canonicalize(current) {
+            let mut resolved = real;
+            for part in suffix.iter().rev() {
+                resolved.push(part);
+            }
+            return resolved.to_string_lossy().into_owned();
+        }
+        if let Some(name) = current.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        current = parent;
+    }
+    absolute.to_string_lossy().into_owned()
+}
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temporary = path.with_file_name(format!(".sb-tmp-{}", random_hex(6)));
+    let written = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    Ok(written?)
+}
+
+pub fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn parse_iso_field(text: &str, start: usize, end: usize) -> Option<i32> {
+    let part = text.get(start..end)?;
+    part.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| part.parse().ok())
+        .flatten()
+}
+
+fn parse_iso_zone(zone: &str) -> Option<i64> {
+    if zone == "Z" || zone == "z" {
+        return Some(0);
+    }
+    let sign = match zone.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let digits: String = zone[1..].chars().filter(|ch| *ch != ':').collect();
+    if digits.len() != 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let hours: i64 = digits[..2].parse().ok()?;
+    let minutes: i64 = digits[2..].parse().ok()?;
+    (hours <= 23 && minutes <= 59).then_some(sign * (hours * 3600 + minutes * 60))
+}
+
+pub fn parse_iso_timestamp(raw: &str) -> Option<f64> {
+    let text = raw.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() < 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let mut time = unsafe { std::mem::zeroed::<libc::tm>() };
+    time.tm_year = parse_iso_field(text, 0, 4)? - 1900;
+    time.tm_mon = parse_iso_field(text, 5, 7)? - 1;
+    time.tm_mday = parse_iso_field(text, 8, 10)?;
+    time.tm_hour = parse_iso_field(text, 11, 13)?;
+    time.tm_min = parse_iso_field(text, 14, 16)?;
+    time.tm_sec = parse_iso_field(text, 17, 19)?;
+    let mut index = 19;
+    let mut fraction = 0.0;
+    if bytes.get(index) == Some(&b'.') {
+        let digits = text[20..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        fraction = format!("0.{}", &text[20..20 + digits]).parse().ok()?;
+        index = 20 + digits;
+    }
+    let offset = if index == bytes.len() {
+        0
+    } else {
+        parse_iso_zone(&text[index..])?
+    };
+    let original = (
+        time.tm_year,
+        time.tm_mon,
+        time.tm_mday,
+        time.tm_hour,
+        time.tm_min,
+        time.tm_sec,
+    );
+    let stamp = unsafe { libc::timegm(&mut time) };
+    let mut check = unsafe { std::mem::zeroed::<libc::tm>() };
+    unsafe { libc::gmtime_r(&stamp, &mut check) };
+    let same = check.tm_year == original.0
+        && check.tm_mon == original.1
+        && check.tm_mday == original.2
+        && check.tm_hour == original.3
+        && check.tm_min == original.4
+        && check.tm_sec == original.5;
+    same.then_some(stamp as f64 - offset as f64 + fraction)
+}

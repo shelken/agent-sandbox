@@ -1,9 +1,0 @@
-#!/bin/sh
-set -eu
-script=$(/bin/realpath "$0")
-root=${script%/*}/../libexec
-unset PYTHONHOME
-export PYTHONPATH="$root/py" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-export SB_GUEST_DIR="$root/guest"
-export PATH="$root/bin:$PATH"
-exec "$root/python/bin/python3" -P -m sb "$@"

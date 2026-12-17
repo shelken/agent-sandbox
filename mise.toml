@@ -3,5 +3,9 @@ description = "首次环境初始化"
 run = "prek install"
 
 [tasks.test]
-description = "运行宿主 CLI 离线单元测试与 Flake 校验"
+description = "运行宿主 CLI 测试"
+run = "cargo test"
+
+[tasks.flake-check]
+description = "运行 Nix Flake 校验"
 run = "nix flake check --print-build-logs"
