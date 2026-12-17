@@ -23,20 +23,8 @@
 
       lib = {
         pyRoot = pySrc;
-        guest = {
-          launcher = ./guest/launcher.sh;
-          plan = ./guest/plan.sh;
-          netns = ./guest/netns.sh;
-          registry = ./guest/registry.sh;
-          layout = ./guest/layout.sh;
-          guestStatus = ./guest/guest-status.sh;
-          syncGuest = ./guest/sync-guest.sh;
-        };
         mkSb =
-          {
-            pkgs,
-            sbConfig ? null,
-          }:
+          { pkgs }:
           pkgs.writeShellApplication {
             name = "sb";
             runtimeInputs = [
@@ -45,9 +33,6 @@
               pkgs.git
             ];
             text = ''
-              ${nixpkgs.lib.optionalString (
-                sbConfig != null
-              ) ''export SB_CONFIG_FILE="''${SB_TEST_CONFIG:-${sbConfig}}"''}
               export PYTHONPATH=${pySrc}
               export SB_GUEST_DIR=${./guest}
               exec python3 -P -m sb "$@"

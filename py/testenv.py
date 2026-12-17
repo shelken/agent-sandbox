@@ -67,12 +67,12 @@ elif cmd == "exec":
             rc = st["busy_rc"]
         else:
             print(st["busy"])
-    elif rest[1:2] == ["/fake/guest-status"]:
+    elif rest[1:2] == ["/opt/sb/runtime/current/guest-status.sh"]:
         for t in st["missing"]:
             print(t)
-    elif rest[1:2] == ["/fake/sync-guest"]:
+    elif rest[1:2] == ["/opt/sb/runtime/current/sync-guest.sh"]:
         rc = st["sync_rc"]
-    elif rest[1:2] == ["/fake/launcher"]:
+    elif rest[1:2] == ["/opt/sb/runtime/current/launcher.sh"]:
         rc = st["run_rc"]
 save()
 sys.exit(rc)
@@ -92,8 +92,9 @@ class SbEnv:
         (self.mise / "data").mkdir(parents=True)
         self.publish = self.tmp / "publish"
         (self.publish / "current").mkdir(parents=True)
-        self.config_file = self.tmp / "sb-config.json"
-        self.policy = self.tmp / "sb.yaml"
+        self.config_file = self.tmp / "sb-config.yaml"
+        self._cfg = {}
+        self._policy = {}
         self.state = self.tmp / "msb-state.json"
         self.state.write_text(
             json.dumps(
@@ -117,21 +118,24 @@ class SbEnv:
             "HOME": str(self.home),
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "PYTHONPATH": str(HERE),
-            "SB_CONFIG_FILE": str(self.config_file),
+            "SB_CONFIG": str(self.config_file),
             "FAKE_MSB_STATE": str(self.state),
         }
 
+    def _flush(self):
+        self.config_file.write_text(json.dumps({**self._policy, **self._cfg}))
+
     def write_config(self, **overrides):
         config = {
-            "msb_config": str(self.tmp / "msb-config.json"), "msb_home": str(self.tmp / "msbhome"), "policy_yaml": str(self.policy),
-            "publish_dir": str(self.publish), "launcher": "/fake/launcher", "guest_status": "/fake/guest-status", "guest_sync": "/fake/sync-guest",
-            "sync_lock": str(self.tmp / "sync.lock"), "host_credentials": False, "host_secret_files": {}, "snapshot_cmd": [],
-            "guest": {"config_mount": "/run/sandbox-config", "contexts_dir": "/run/sandbox/contexts", "data_dir": "/data"},
-            "mise": {"host_dir": str(self.mise), "guest_mount": "/opt/sandbox-mise", "url_replacements_file": str(self.tmp / "mise-icache.toml")},
+            "msb_config": str(self.tmp / "msb-config.json"), "msb_home": str(self.tmp / "msbhome"),
+            "publish_dir": str(self.publish), "mount_nix_store": True,
+            "host_credentials": False, "host_secret_files": {}, "snapshot_cmd": [],
+            "mise": {"host_dir": str(self.mise), "url_replacements_file": str(self.tmp / "mise-icache.toml")},
             "npm_rc_file": str(self.tmp / "npmrc"),
             "delegate": {"default_node": "worker-1", "nodes": ["worker-1"], "root_dir": str(self.home / "Code" / ".delegate")},
         }  # fmt: skip
-        self.config_file.write_text(json.dumps({**config, **overrides}))
+        self._cfg = {**config, **overrides}
+        self._flush()
 
     def icache_on(self):
         (self.tmp / "mise-icache.toml").write_text(
@@ -154,7 +158,8 @@ class SbEnv:
             "network": {"policy": "public", "allow": ["public", "dns", "host:tcp:8317"], "default_grant": ["192.168.1.5:8080"]},
         }  # fmt: skip
         policy.update(overrides)
-        self.policy.write_text(json.dumps(policy))
+        self._policy = policy
+        self._flush()
 
     def set_project(self, cfg):
         (self.project / ".sandbox.yaml").write_text(json.dumps(cfg))

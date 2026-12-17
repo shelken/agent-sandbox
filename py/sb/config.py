@@ -94,20 +94,14 @@ class Config:
             if not os.path.isfile(explicit):
                 raise SbError(f"找不到 SB_CONFIG 指定的配置文件: {explicit}")
             raw = load_mapping(explicit)
-            ceiling = Ceiling.from_mapping(raw, home, explicit, defaults=True)
+            ceiling = Ceiling.from_mapping(raw, home, explicit)
             return Config._build(raw, ceiling, env, home, where=explicit, config_source=explicit)
-
-        legacy = env.get("SB_CONFIG_FILE")
-        if legacy:
-            with open(legacy, encoding="utf-8") as f:
-                raw = json.load(f)
-            return Config._build(raw, Ceiling.load(raw["policy_yaml"], home), env, home, legacy=True)
 
         default_path = os.path.join(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "sb", "config.yaml")
         exists = os.path.isfile(default_path)
         raw = load_mapping(default_path) if exists else {}
         source = default_path if exists else "~/.config/sb/config.yaml"
-        ceiling = Ceiling.from_mapping(raw, home, default_path, defaults=True)
+        ceiling = Ceiling.from_mapping(raw, home, default_path)
         return Config._build(raw, ceiling, env, home, where=default_path, config_source=source)
 
     @staticmethod
@@ -117,18 +111,15 @@ class Config:
         env: Mapping[str, str],
         home: str,
         *,
-        legacy: bool = False,
         where: str = "sb.yaml",
         config_source: str = "sb.yaml",
     ) -> "Config":
         mount_raw = raw.get("mount_nix_store")
         if mount_raw is not None and not isinstance(mount_raw, bool):
             raise SbError(f"{where} 的 mount_nix_store 必须是布尔值")
-        mount_nix_store = True if legacy else bool(mount_raw)
+        mount_nix_store = bool(mount_raw)
 
-        if legacy:
-            publish_dir, external_publish = raw["publish_dir"], True
-        elif raw.get("publish_dir"):
+        if raw.get("publish_dir"):
             publish_dir = expand_path(_opt(raw, "publish_dir", "", where), home)
             external_publish = mount_nix_store
         elif mount_nix_store and os.path.isdir(os.path.join(home, ".config", "sandbox", "current")):
@@ -160,26 +151,16 @@ class Config:
         if not isinstance(host_credentials, bool):
             raise SbError(f"{where} 的 host_credentials 必须是布尔值")
 
-        if legacy:
-            guest_config_mount = _opt(guest, "config_mount", "/run/sandbox-config", where)
-            guest_contexts_dir = _opt(guest, "contexts_dir", "/run/sandbox/contexts", where)
-            guest_data_dir = _opt(guest, "data_dir", "/data", where)
-            mise_guest_mount = _opt(mise, "guest_mount", "/opt/sandbox-mise", where)
-            launcher = _opt(raw, "launcher", f"{guest_config_mount}/current/runtime/launcher.sh", where)
-            guest_status = _opt(raw, "guest_status", f"{guest_config_mount}/current/runtime/guest-status.sh", where)
-            guest_sync = _opt(raw, "guest_sync", f"{guest_config_mount}/current/runtime/sync-guest.sh", where)
-            sync_lock = expand_path(_opt(raw, "sync_lock", os.path.join(mise_host_dir, ".sync.lock"), where), home)
-        else:
-            guest_config_mount = "/run/sandbox-config"
-            guest_contexts_dir = "/run/sandbox/contexts"
-            guest_data_dir = "/data"
-            mise_guest_mount = "/opt/sandbox-mise"
-            launcher = f"{RUNTIME_MOUNT}/current/launcher.sh"
-            guest_status = f"{RUNTIME_MOUNT}/current/guest-status.sh"
-            guest_sync = f"{RUNTIME_MOUNT}/current/sync-guest.sh"
-            sync_lock = os.path.join(mise_host_dir, ".sync.lock")
+        guest_config_mount = "/run/sandbox-config"
+        guest_contexts_dir = "/run/sandbox/contexts"
+        guest_data_dir = "/data"
+        mise_guest_mount = "/opt/sandbox-mise"
+        launcher = f"{RUNTIME_MOUNT}/current/launcher.sh"
+        guest_status = f"{RUNTIME_MOUNT}/current/guest-status.sh"
+        guest_sync = f"{RUNTIME_MOUNT}/current/sync-guest.sh"
+        sync_lock = os.path.join(mise_host_dir, ".sync.lock")
 
-        if legacy or not ceiling.mount_roots:
+        if not ceiling.mount_roots:
             default_delegate_root = os.path.join(home, "Code", ".delegate")
         else:
             default_delegate_root = os.path.join(ceiling.mount_roots[0], ".delegate")
@@ -189,7 +170,7 @@ class Config:
             msb_home=msb_home,
             msb_config=msb_config,
             publish_dir=publish_dir,
-            runtime_dir="" if legacy else os.path.join(msb_home, "runtime"),
+            runtime_dir=os.path.join(msb_home, "runtime"),
             config_source=config_source,
             external_publish=external_publish,
             mount_nix_store=mount_nix_store,

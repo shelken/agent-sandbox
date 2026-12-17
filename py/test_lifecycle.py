@@ -26,7 +26,7 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(st["volumes"], ["sb-main-data"])
         self.assertEqual(st["vm"]["conf"]["cpus"], 2)
         self.assertEqual(len(self.e.calls("create")), 1)
-        syncs = [c for c in self.e.calls("exec") if "/fake/sync-guest" in c]
+        syncs = [c for c in self.e.calls("exec") if "/opt/sb/runtime/current/sync-guest.sh" in c]
         self.assertEqual(len(syncs), 1)
         self.assertIn("创建并启动成功", r.stderr)
 
@@ -195,7 +195,7 @@ class LifecycleTest(unittest.TestCase):
         r = self.e.sb("sync")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.e.msb_state()["vm"]["status"], "Running")
-        self.assertEqual(len([c for c in self.e.calls("exec") if "/fake/sync-guest" in c]), 2)
+        self.assertEqual(len([c for c in self.e.calls("exec") if "/opt/sb/runtime/current/sync-guest.sh" in c]), 2)
 
     def test_sync_failure_exit_code_is_returned(self):
         self.e.sb("up")
@@ -213,7 +213,7 @@ class LifecycleTest(unittest.TestCase):
         self.e.sb("up")
         r = self.e.sb("sync")
         self.assertEqual(r.returncode, 0, r.stderr)
-        syncs = [c for c in self.e.calls("exec") if "/fake/sync-guest" in c]
+        syncs = [c for c in self.e.calls("exec") if "/opt/sb/runtime/current/sync-guest.sh" in c]
         self.assertTrue(syncs)
         for call in syncs:
             envs = [e for e in env_args(call) if e.startswith("MISE_URL_REPLACEMENTS=")]
@@ -228,7 +228,7 @@ class RunTest(unittest.TestCase):
         self.addCleanup(self.e.close)
 
     def launcher_call(self):
-        return [c for c in self.e.calls("exec") if "/fake/launcher" in c and "--check-busy" not in c][-1]
+        return [c for c in self.e.calls("exec") if "/opt/sb/runtime/current/launcher.sh" in c and "--check-busy" not in c][-1]
 
     def test_icache_on_hands_the_mise_rewrite_to_the_context(self):
         rules = self.e.icache_on()
@@ -262,7 +262,7 @@ class RunTest(unittest.TestCase):
         r = self.e.sb("run", "git", "status")
         self.assertEqual(r.returncode, 0, r.stderr)
         call = self.launcher_call()
-        ctx_id, plan_json, cwd, *cmd = call[call.index("/fake/launcher") + 1 :]
+        ctx_id, plan_json, cwd, *cmd = call[call.index("/opt/sb/runtime/current/launcher.sh") + 1 :]
         self.assertRegex(ctx_id, r"^ctx_\d+_\d+$")
         self.assertEqual(json.loads(plan_json)["project_root"], str(self.e.project))
         self.assertEqual((cwd, cmd), (str(self.e.project), ["git", "status"]))
@@ -273,7 +273,7 @@ class RunTest(unittest.TestCase):
         script.write_text(
             f"#!/bin/sh\n"
             f"echo noise\n"
-            f"grep -o '/fake/launcher\", \"ctx_' \"$FAKE_MSB_STATE\" | wc -l | tr -d ' ' >> {log}\n"
+            f"grep -o '/opt/sb/runtime/current/launcher.sh\", \"ctx_' \"$FAKE_MSB_STATE\" | wc -l | tr -d ' ' >> {log}\n"
             f"exit {rc}\n"
         )
         script.chmod(0o755)
@@ -332,7 +332,7 @@ class RunTest(unittest.TestCase):
         copy = self.e.calls("copy")[0]
         self.assertEqual(copy[1], str(self.e.project / "kube.yaml"))
         self.assertRegex(copy[2], r"^sb-main:/run/sandbox/contexts/ctx_\d+_\d+/imports/0/config$")
-        names = [("launcher" if "/fake/launcher" in c else c[0]) for c in self.e.calls() if c[0] in ("copy", "exec")]
+        names = [("launcher" if "/opt/sb/runtime/current/launcher.sh" in c else c[0]) for c in self.e.calls() if c[0] in ("copy", "exec")]
         self.assertLess(names.index("copy"), names.index("launcher"))
 
     def test_failed_import_copy_removes_the_stage_dir_and_skips_the_launcher(self):
@@ -345,7 +345,7 @@ class RunTest(unittest.TestCase):
         execs = self.e.calls("exec")
         stage_dir = self.e.calls("copy")[0][2].split(":")[1].split("/imports/")[0]
         self.assertIn(["exec", "sb-main", "--", "rm", "-rf", stage_dir], execs)
-        self.assertFalse(any("/fake/launcher" in c and "--check-busy" not in c for c in execs))
+        self.assertFalse(any("/opt/sb/runtime/current/launcher.sh" in c and "--check-busy" not in c for c in execs))
 
     def test_every_msb_call_gets_the_resolved_state_location_even_without_it_in_the_caller_env(self):
         (self.e.project / "kube.yaml").write_text("x")

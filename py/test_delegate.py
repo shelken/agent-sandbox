@@ -9,8 +9,8 @@ from testenv import FAKE_MSB, SbEnv
 
 DELEGATE_FAKE_MSB = (
     FAKE_MSB.replace(
-        '    elif rest[1:2] == ["/fake/launcher"]:\n        rc = st["run_rc"]\n',
-        '    elif rest[1:2] == ["/fake/launcher"]:\n'
+        '    elif rest[1:2] == ["/opt/sb/runtime/current/launcher.sh"]:\n        rc = st["run_rc"]\n',
+        '    elif rest[1:2] == ["/opt/sb/runtime/current/launcher.sh"]:\n'
         '        spec_path = os.environ.get("FAKE_AGENT_SPEC")\n'
         '        if spec_path and os.path.isfile(spec_path):\n'
         '            import subprocess as _sp\n'
@@ -114,7 +114,7 @@ class DelegateEnv:
                 {
                     "worker-1": {
                         "HOME": str(self.remote.home),
-                        "SB_CONFIG_FILE": str(self.remote.config_file),
+                        "SB_CONFIG": str(self.remote.config_file),
                         "FAKE_MSB_STATE": str(self.remote.state),
                         "FAKE_AGENT_SPEC": str(self.remote.tmp / "agent-spec.json"),
                         "FAKE_GH_LOG": str(self.remote.tmp / "gh-log.json"),

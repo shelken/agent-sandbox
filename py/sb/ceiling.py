@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from .errors import SbError
-from .yamlio import load_mapping, mapping, required, str_list
+from .yamlio import mapping, required, str_list
 
 IP = r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"
 IP_PORT = re.compile(rf"^{IP}:[0-9]+$")
@@ -48,18 +47,9 @@ class Ceiling:
     idle_timeout: str | None
 
     @staticmethod
-    def load(path: str, home: str) -> "Ceiling":
-        if not os.path.isfile(path):
-            raise SbError(f"找不到全局能力上限配置文件: {path}")
-        return Ceiling.from_mapping(load_mapping(path), home, "sb.yaml", defaults=False)
-
-    @staticmethod
-    def from_mapping(raw: dict[str, Any], home: str, where: str = "sb.yaml", *, defaults: bool = False) -> "Ceiling":
-        if defaults:
-            merged = {**_DEFAULTS, **raw}
-            if isinstance(raw.get("volume"), dict):
-                merged["volume"] = {**_DEFAULTS["volume"], **raw["volume"]}
-            raw = merged
+    def from_mapping(raw: dict[str, Any], home: str, where: str = "config.yaml") -> "Ceiling":
+        merged = {**_DEFAULTS, **raw}
+        raw = merged
 
         image = required(raw, "image", str, where)
         cpus = required(raw, "cpus", int, where)
