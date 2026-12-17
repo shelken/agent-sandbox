@@ -5,13 +5,10 @@ on:
   push:
     branches: [main]
     paths:
-      - flake.nix
-      - flake.lock
-      - image/guest.nix
+      - image/**
+      - .github/workflows/guest-oci.yml
   pull_request:
     paths:
-      - flake.nix
-      - flake.lock
       - image/**
       - .github/workflows/guest-oci.yml
 
@@ -33,14 +30,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - &install-nix
-        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - &install-tools
+        name: Install skopeo and umoci
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo umoci
 
       - &build
         name: Build and inspect the Linux ARM64 image
         run: |
-          archive=$(nix build --no-link --print-out-paths .#guest-image)
-          nix shell --inputs-from . nixpkgs#skopeo nixpkgs#umoci -c bash image/inspect.sh "$archive"
+          docker build --platform linux/arm64 -t sb-guest:ci image
+          bash image/inspect.sh docker-daemon:sb-guest:ci
 
   publish:
     if: >-
@@ -54,9 +52,9 @@ jobs:
       packages: write
     steps:
       - *checkout
-      - *install-nix
+      - *install-tools
       - *build
       - name: Push the inspected image to GHCR
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: nix shell --inputs-from . nixpkgs#skopeo -c bash image/publish.sh
+        run: bash image/publish.sh
