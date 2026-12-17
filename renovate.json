@@ -19,10 +19,10 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^image\\/guest\\.nix$/"
+        "/^image\\/Dockerfile$/"
       ],
       "matchStrings": [
-        "miseVersion = \"(?<currentValue>v\\d+\\.\\d+\\.\\d+)\";\\s+miseSha256 = \"(?<currentDigest>[a-f0-9]{64})\";"
+        "ARG MISE_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\s+ARG MISE_SHA256=(?<currentDigest>[a-f0-9]{64})"
       ],
       "depNameTemplate": "jdx/mise",
       "datasourceTemplate": "github-release-attachments",
@@ -32,6 +32,10 @@
   "packageRules": [
     {
       "matchPackageNames": ["jdx/mise"],
+      "dependencyDashboardCategory": "Guest 镜像"
+    },
+    {
+      "matchManagers": ["dockerfile"],
       "dependencyDashboardCategory": "Guest 镜像"
     },
     {
