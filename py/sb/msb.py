@@ -66,7 +66,7 @@ class Msb:
         return self._bin
 
     def ensure_installed(self) -> None:
-        if self._find() or not self._cfg.runtime_dir:
+        if self._find():
             return
         mise = shutil.which("mise")
         if not sys.stdin.isatty() or not sys.stderr.isatty() or not mise:

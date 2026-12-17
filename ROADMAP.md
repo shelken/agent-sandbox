@@ -1,6 +1,6 @@
 # 路线图
 
-**当前：已固化核心架构决策（[ADR 0001](docs/adr/0001-unified-runtime-and-optional-nix-enhancement.md)、[0002](docs/adr/0002-debian-slim-guest-with-shared-mise-layer.md)、[0003](docs/adr/0003-immutable-versioned-config-snapshots.md)），从干净 `main` 按新顺序推进。** 调查与真机验收记录见 [#1](https://github.com/shelken/agent-sandbox/issues/1)
+**当前：P0（统一运行时与无 Nix Apple Silicon 闭环）已全部完成，下一步启动 P0.4（将宿主 sb CLI 迁移至 Rust）。** 调查与真机验收记录见 [#1](https://github.com/shelken/agent-sandbox/issues/1)
 
 ## 演进原则（P0 至 P2）
 
@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | P0.1 Debian slim Guest 镜像 | Debian slim 搭配官方预编译 `mise`，保留 ARM64 CI、GHCR 摘要锁定与 Renovate；提供标准 `/var/run` 与 glibc 加载器，不预装 Node.js 或 Agent | 已完成（[#14](https://github.com/shelken/agent-sandbox/pull/14)，ARM64 CI 3 层 147.58 MiB，GHCR 摘要 `sha256:72ef5695...`） |
 | P0.2 统一 Config、共享 `mise` 与统一运行时 | 合并单一 `Config`（含可选的只读 `/nix/store` 增强、凭证、下载改写、本地快照、委派默认节点、宿主命令提示与环境变量）、同机共享 `mise` 挂载与不可变版本快照（保执行位、原子切换） | 已完成（[#15](https://github.com/shelken/agent-sandbox/pull/15)，71 项宿主测试全通过，配套 nix-config [#529](https://github.com/shelken/nix-config/pull/529)） |
-| P0.3 独立 CLI 分发与完整闭环真机验收 | 复用 [#7](https://github.com/shelken/agent-sandbox/pull/7) 打包方案；一次完成两条路径闭环验收：Nix 声明激活热更新 + 定制脚本 + 双 VM 共享 `mise` + 模型任务，以及无 Nix Mac 零配置安装跑通模型任务；等价通过后删除旧 Nix 专属拼装路径 | 进行中 |
+| P0.3 独立 CLI 分发与完整闭环真机验收 | 复用 [#7](https://github.com/shelken/agent-sandbox/pull/7) 打包方案；一次完成两条路径闭环验收：Nix 声明激活热更新 + 定制脚本 + 双 VM 共享 `mise` + 模型任务，以及无 Nix Mac 零配置安装跑通模型任务；等价通过后删除旧 Nix 专属拼装路径 | 已完成（[#16](https://github.com/shelken/agent-sandbox/pull/16) 与旧路径清理；Apple Silicon 独立 CLI 与 Nix/无 Nix 双路径闭环真机验收通过，证据见 [#1](https://github.com/shelken/agent-sandbox/issues/1#issuecomment-7802103493)） |
 | P0.4 将宿主 `sb` CLI 从 Python 迁移到 Rust | 在未安装 Python 的 Mac 上，用 Rust 发布产物完成安装、初始化到模型任务，保留统一运行时、项目授权与隔离边界 | 已确认，P0.3 闭环后启动 |
 
 ### 历史草稿与实测记录

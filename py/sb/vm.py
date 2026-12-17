@@ -41,7 +41,7 @@ class Desired:
     volume: str
     volume_size: str
     mise_host_dir: str
-    runtime_host_dir: str = ""
+    runtime_host_dir: str
 
     @property
     def fingerprint(self) -> str:
@@ -67,8 +67,7 @@ def prepare(cfg: Config) -> None:
         for sub in ("", "data", "cache"):
             os.makedirs(os.path.join(cfg.mise_host_dir, sub), exist_ok=True)
     snapshot.ensure_published(cfg)
-    if cfg.runtime_dir:
-        snapshot.ensure_runtime(cfg)
+    snapshot.ensure_runtime(cfg)
 
 
 def desired(cfg: Config) -> Desired:
@@ -87,7 +86,7 @@ def desired(cfg: Config) -> Desired:
         *(["/nix/store:/nix/store:ro,stat-virt=relaxed"] if cfg.mount_nix_store else []),
         f"{os.path.realpath(cfg.publish_dir)}:{cfg.guest_config_mount}:ro,stat-virt=relaxed",
         f"{_MISE_PLACEHOLDER}:{cfg.mise_guest_mount}:rw",
-        *([f"{_RUNTIME_PLACEHOLDER}:{RUNTIME_MOUNT}:ro,stat-virt=relaxed"] if cfg.runtime_dir else []),
+        f"{_RUNTIME_PLACEHOLDER}:{RUNTIME_MOUNT}:ro,stat-virt=relaxed",
         *[f"{r}:{r}" for r in roots],
     ]
     conf: dict[str, Any] = {
@@ -102,7 +101,7 @@ def desired(cfg: Config) -> Desired:
     # 空闲超时只在创建时生效（msb modify 不能改），与其他上限一样进 conf 从而进指纹：改它等于重建
     if ceiling.idle_timeout:
         conf["idle_timeout"] = ceiling.idle_timeout
-    runtime_host_dir = os.path.realpath(cfg.runtime_dir) if cfg.runtime_dir else ""
+    runtime_host_dir = os.path.realpath(cfg.runtime_dir)
     return Desired(conf, ceiling.volume_name, ceiling.volume_size, os.path.realpath(cfg.mise_host_dir), runtime_host_dir)
 
 

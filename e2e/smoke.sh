@@ -96,9 +96,30 @@ git_host=(-c user.name=SmokeTest -c user.email=smoke@test.local)
   git worktree add -q "$WORKTREE" smoke-wt
 )
 
-TEST_YAML="$E2E_DIR/sb.yaml"
-cat > "$TEST_YAML" <<EOF
-image: "ubuntu"
+if [[ -z "${SB_BIN:-}" || ! -x "${SB_BIN:-}" ]]; then
+  if command -v sb >/dev/null 2>&1; then
+    SB_BIN="$(readlink -f "$(command -v sb)")"
+  else
+    echo "[-] 未找到 sb 可执行文件 (可设置 SB_BIN 覆盖)" >&2
+    exit 1
+  fi
+fi
+echo "[+] sb: $SB_BIN"
+echo "[+] 临时隔离环境: $E2E_DIR"
+
+case "$(uname -m)" in
+  arm64 | aarch64) host_platform=aarch64-linux ;;
+  x86_64 | amd64) host_platform=x86_64-linux ;;
+  *) host_platform="$(uname -m)-linux" ;;
+esac
+MISE_HOST_DIR="${SB_E2E_MISE_HOST_DIR:-$HOME/Data/sandboxes/mise/$host_platform}"
+if [[ ! -d "$MISE_HOST_DIR" ]]; then
+  echo "[-] 共用 mise 目录不存在: $MISE_HOST_DIR" >&2
+  exit 1
+fi
+
+SB_E2E_CONFIG="$E2E_DIR/sb-config.yaml"
+cat > "$SB_E2E_CONFIG" <<EOF
 cpus: 2
 memory: "2G"
 volume:
@@ -112,42 +133,16 @@ network:
     - "public"
     - "dns"
     - "private"
+msb_home: "$E2E_MSB_HOME"
+msb_config: "$E2E_MSB_CONFIG"
+publish_dir: "$E2E_DIR/sandbox-config"
+mise:
+  host_dir: "$MISE_HOST_DIR"
+host_credentials: false
 EOF
 
-if [[ -z "${SB_BIN:-}" || ! -x "${SB_BIN:-}" ]]; then
-  if command -v sb >/dev/null 2>&1; then
-    SB_BIN="$(readlink -f "$(command -v sb)")"
-  else
-    echo "[-] 未找到 sb 可执行文件 (可设置 SB_BIN 覆盖)" >&2
-    exit 1
-  fi
-fi
-echo "[+] sb: $SB_BIN"
-echo "[+] 临时隔离环境: $E2E_DIR"
-
-REAL_CONFIG="${SB_TEST_CONFIG:-$(grep -o '/nix/store/[a-z0-9]*-sb-config.json' "$SB_BIN" | head -n 1)}"
-[[ -n "$REAL_CONFIG" ]] || { echo "[-] 在 $SB_BIN 里找不到 sb-config.json" >&2; exit 1; }
-
-MISE_HOST_DIR="$(resolve "$(jq -r .mise.host_dir "$REAL_CONFIG")")"
-if [[ ! -d "$MISE_HOST_DIR" ]]; then
-  echo "[-] 共用 mise 目录不存在: $MISE_HOST_DIR" >&2
-  exit 1
-fi
-
-CFG_DIR="$E2E_DIR/sandbox-config"
-mkdir -p "$CFG_DIR/current"
-: > "$CFG_DIR/current/declared-paths"
-: > "$CFG_DIR/current/writable-roots"
-
-SB_E2E_CONFIG="$E2E_DIR/sb-config.json"
-jq --arg policy "$TEST_YAML" --arg publish "$CFG_DIR" --arg lock "$E2E_DIR/sync.lock" \
-  '.policy_yaml = $policy | .publish_dir = $publish | .sync_lock = $lock | .guest_sync = "/dev/null" | .host_credentials = false' \
-  "$REAL_CONFIG" > "$SB_E2E_CONFIG"
-
 run_sb() {
-  MSB_CONFIG_PATH="$E2E_MSB_CONFIG" \
-    MSB_HOME="$E2E_MSB_HOME" \
-    SB_TEST_CONFIG="$SB_E2E_CONFIG" \
+  SB_CONFIG="$SB_E2E_CONFIG" \
     "$SB_BIN" "$@"
 }
 

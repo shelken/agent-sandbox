@@ -26,7 +26,7 @@ class PlanTest(unittest.TestCase):
     def plan(self, project_cfg=None, cwd=None):
         if project_cfg is not None:
             self.env.set_project(project_cfg)
-        self.env.policy.write_text(json.dumps(self.ceiling))
+        self.env.set_policy(**self.ceiling)
         r = self.env.sb("plan", "--json", cwd=cwd)
         return r.returncode, (json.loads(r.stdout) if r.returncode == 0 else None), r.stderr.strip()
 
