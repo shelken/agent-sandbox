@@ -83,7 +83,7 @@
         lint = pkgs.runCommand "sb-lint" { nativeBuildInputs = [ pkgs.ast-grep ]; } ''
           cd ${lintSrc}
           ast-grep test --skip-snapshot-tests
-          ast-grep scan
+          ast-grep scan .github/workflows
           touch "$out"
         '';
       });

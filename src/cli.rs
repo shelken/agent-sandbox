@@ -1,8 +1,10 @@
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::Command as ProcessCommand;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
+use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 
 use crate::bail;
@@ -103,10 +105,16 @@ struct SigintGuard {
     old: libc::sigaction,
 }
 
-extern "C" fn ignore_sigint(_: libc::c_int) {}
+static SIGINT_RECEIVED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn ignore_sigint(_: libc::c_int) {
+    // async-signal-safe: 只置原子标志
+    SIGINT_RECEIVED.store(true, Ordering::Relaxed);
+}
 
 impl SigintGuard {
     fn install() -> Self {
+        SIGINT_RECEIVED.store(false, Ordering::Relaxed);
         // 不能用 SIG_IGN：它会被 exec 继承，导致沙箱内子进程无法被 Ctrl-C 中断。
         unsafe {
             // SAFETY: sigaction 结构体由 libc 初始化与读取，作用域内指针均有效。
@@ -119,6 +127,10 @@ impl SigintGuard {
             Self { old }
         }
     }
+
+    fn interrupted(&self) -> bool {
+        SIGINT_RECEIVED.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for SigintGuard {
@@ -126,6 +138,20 @@ impl Drop for SigintGuard {
         // SAFETY: self.old 来自 install 时 libc::sigaction 的有效快照。
         unsafe {
             libc::sigaction(libc::SIGINT, &self.old, std::ptr::null_mut());
+        }
+    }
+}
+
+fn report_parse_error(err: clap::Error) -> i32 {
+    match err.kind() {
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+            let _ = err.print();
+            0
+        }
+        // 兼容旧版 py/sb/cli.py：用法错误统一退出 1 而非 clap 默认的 2
+        _ => {
+            let _ = err.print();
+            1
         }
     }
 }
@@ -303,26 +329,62 @@ fn run_cmd(cfg: &Config, msb: &Msb, tracer: &Tracer, tty: bool, args: Vec<String
     let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
     let ctx_id = format!("ctx_{now}_{}", random_u64());
     runtime::ensure(cfg, msb)?;
+    // 在 stage_imports 前安装 guard：Ctrl-C 打断 msb copy 后仍能执行完清理再退出
+    let guard = SigintGuard::install();
     if !plan.imports.is_empty() {
-        stage_imports(msb, &ctx_id, &plan)?;
+        if let Err(error) = stage_imports(msb, &ctx_id, &plan) {
+            if guard.interrupted() {
+                return Ok(130);
+            }
+            return Err(error);
+        }
+        if guard.interrupted() {
+            let _ = msb.capture([
+                "exec",
+                VM_NAME,
+                "--",
+                "rm",
+                "-rf",
+                &format!("{GUEST_CONTEXTS_DIR}/{ctx_id}"),
+            ]);
+            return Ok(130);
+        }
     }
     msb_args.extend(mirror::exec_env_args(cfg)?);
     let payload = serde_json::to_string(&plan)?;
     msb_args.extend(["--", "bash", GUEST_LAUNCHER].map(String::from));
     msb_args.extend([ctx_id, payload, cwd]);
     msb_args.extend(args);
-    let _guard = SigintGuard::install();
+    let _guard = guard;
     msb.run(&msb_args, false)
 }
 
 pub fn run(argv: Vec<String>) -> i32 {
-    let cli = match Cli::try_parse_from(std::iter::once("sb".to_string()).chain(argv)) {
-        Ok(cli) => cli,
-        Err(err) => {
-            let _ = err.print();
-            return err.exit_code();
-        }
-    };
+    let cli =
+        match Cli::try_parse_from(std::iter::once("sb".to_string()).chain(argv.iter().cloned())) {
+            Ok(cli) => cli,
+            // 兼容旧版 py/sb/cli.py：裸 sb delegate 打印 delegate 帮助并退出 0，裸 sb 退出 1
+            Err(err)
+                if err.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                    && argv
+                        .iter()
+                        .find(|arg| arg.as_str() != "--debug")
+                        .is_some_and(|first| first == "delegate") =>
+            {
+                // 重放 argv + --help，让 clap 打印 delegate 子命令的帮助
+                match Cli::try_parse_from(
+                    std::iter::once("sb".to_string())
+                        .chain(argv.iter().cloned().chain(["--help".to_string()])),
+                ) {
+                    Ok(_) => unreachable!("delegate + --help 必然走 DisplayHelp"),
+                    Err(help) => {
+                        let _ = help.print();
+                    }
+                }
+                return 0;
+            }
+            Err(err) => return report_parse_error(err),
+        };
     let tracer = Tracer::new(cli.debug);
     tracer.event("command", "start");
     let outcome = (|| -> Result<i32> {

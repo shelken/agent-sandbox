@@ -290,35 +290,44 @@ pub fn read_text_if_exists(path: &Path) -> Result<String> {
     }
 }
 
-pub fn iter_local_tasks(cfg: &Config) -> Vec<LocalTaskEntry> {
-    let Ok(entries) = fs::read_dir(tasks_root(cfg)) else {
-        return Vec::new();
+pub fn iter_local_tasks(cfg: &Config) -> Result<Vec<LocalTaskEntry>> {
+    let root = tasks_root(cfg);
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
-    let mut tasks: Vec<LocalTaskEntry> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let dir = entry.path();
-            let metadata = fs::symlink_metadata(&dir).ok()?;
-            if !metadata.is_dir() {
-                return None;
-            }
-            let id = entry.file_name().into_string().ok()?;
-            validate_task_id(&id).ok()?;
-            let meta = read_json(&dir.join("meta.json")).ok();
-            Some(LocalTaskEntry { id, dir, meta })
-        })
-        .collect();
+    let mut tasks = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let dir = entry.path();
+        match fs::symlink_metadata(&dir) {
+            Ok(metadata) if metadata.is_dir() => {}
+            // 任务目录被并发删除时跳过，其余元数据错误照常传播
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+            Ok(_) => continue,
+        }
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        if validate_task_id(&id).is_err() {
+            continue;
+        }
+        let meta = read_json(&dir.join("meta.json")).ok();
+        tasks.push(LocalTaskEntry { id, dir, meta });
+    }
     tasks.sort_by(|left, right| left.id.cmp(&right.id));
-    tasks
+    Ok(tasks)
 }
 
-pub fn list_local_tasks(cfg: &Config) -> Vec<TaskMeta> {
-    let mut items: Vec<TaskMeta> = iter_local_tasks(cfg)
+pub fn list_local_tasks(cfg: &Config) -> Result<Vec<TaskMeta>> {
+    let mut items: Vec<TaskMeta> = iter_local_tasks(cfg)?
         .into_iter()
         .filter_map(|entry| entry.meta)
         .collect();
     items.sort_by_key(|item| std::cmp::Reverse((item.created_at.clone(), item.id.clone())));
-    items
+    Ok(items)
 }
 
 pub fn read_local_log(cfg: &Config, task_id: &str) -> Result<TaskLog> {
@@ -345,7 +354,12 @@ pub fn wait_local_task(
     if !meta_path.is_file() {
         bail!("任务不存在: {task_id}");
     }
-    let deadline = Instant::now() + Duration::from_secs_f64(timeout_s);
+    let deadline = Duration::try_from_secs_f64(timeout_s)
+        .ok()
+        .and_then(|dur| Instant::now().checked_add(dur))
+        .ok_or_else(|| {
+            crate::error::SbError::msg(format!("秒数超出可表示范围，收到: {timeout_s}"))
+        })?;
     loop {
         let meta: TaskMeta = read_json(&meta_path)?;
         if meta.status.is_terminal() {

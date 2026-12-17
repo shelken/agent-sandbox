@@ -11,7 +11,7 @@ use ceiling::{Ceiling, RawCeiling, ensure_non_empty, expand_path};
 use yaml::load_as;
 
 use crate::bail;
-use crate::error::Result;
+use crate::error::{Result, SbError};
 
 pub const VM_NAME: &str = "sb-main";
 pub const RUNTIME_MOUNT: &str = "/opt/sb/runtime";
@@ -111,6 +111,20 @@ fn opt_path(raw: Option<String>, home: &str) -> String {
     expand_path(raw.as_deref().unwrap_or(""), home)
 }
 
+const ENV_KEYS: [&str; 5] = [
+    "HOME",
+    "SB_CONFIG",
+    "XDG_CONFIG_HOME",
+    "MSB_HOME",
+    "MSB_CONFIG_PATH",
+];
+
+fn utf8_env_value(raw: &std::ffi::OsStr, key: &str) -> Result<String> {
+    raw.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| SbError::msg(format!("环境变量 {key} 的值不是合法 UTF-8，无法解析")))
+}
+
 impl Config {
     pub fn approval_dir(&self) -> PathBuf {
         Path::new(&self.msb_home).join("approvals")
@@ -121,7 +135,14 @@ impl Config {
     }
 
     pub fn load() -> Result<Self> {
-        Self::load_from_env(&std::env::vars().collect())
+        // 只读取关心的键，避免无关的非 UTF-8 环境变量让整个 CLI 无法启动
+        let mut env = BTreeMap::new();
+        for key in ENV_KEYS {
+            if let Some(raw) = std::env::var_os(key) {
+                env.insert(key.to_string(), utf8_env_value(&raw, key)?);
+            }
+        }
+        Self::load_from_env(&env)
     }
 
     pub fn load_from_env(env: &BTreeMap<String, String>) -> Result<Self> {
@@ -184,15 +205,27 @@ impl Config {
             "{home}/Data/sandboxes/mise/{}-linux",
             std::env::consts::ARCH
         );
-        let mise_host_dir = expand_path(mise.host_dir.as_deref().unwrap_or(&default_mise), home);
+        let mise_host_dir = expand_path(
+            mise.host_dir
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&default_mise),
+            home,
+        );
         let mise_url_replacements_file = opt_path(mise.url_replacements_file, home);
         let delegate = raw.delegate.unwrap_or_default();
         let default_root = match ceiling.mount_roots.first() {
             Some(root) => format!("{root}/.delegate"),
             None => format!("{home}/Code/.delegate"),
         };
-        let delegate_root_dir =
-            expand_path(delegate.root_dir.as_deref().unwrap_or(&default_root), home);
+        let delegate_root_dir = expand_path(
+            delegate
+                .root_dir
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&default_root),
+            home,
+        );
         let delegate_nodes = delegate.nodes.unwrap_or_default();
         ensure_non_empty(&delegate_nodes, &format!("{location} 的 delegate.nodes"))?;
         let snapshot_cmd = raw.snapshot_cmd.unwrap_or_default();
@@ -219,7 +252,10 @@ impl Config {
             host_credentials: raw.host_credentials.unwrap_or(false),
             host_secret_files,
             snapshot_cmd,
-            delegate_default_node: delegate.default_node.unwrap_or_else(|| "local".to_string()),
+            delegate_default_node: delegate
+                .default_node
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "local".to_string()),
             delegate_nodes,
             delegate_root_dir,
             tools,

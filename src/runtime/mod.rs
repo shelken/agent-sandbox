@@ -20,7 +20,7 @@ use crate::config::{
 use crate::error::{Result, SbError};
 use crate::runtime::locks::{FileLock, LockError};
 use crate::runtime::msb::Msb;
-use crate::util::{exit_code, random_hex, real_path, sha256_hex};
+use crate::util::{PrivateTempFile, exit_code, real_path, sha256_hex};
 
 const MISE_PLACEHOLDER: &str = "__SB_MISE_HOST__";
 const RUNTIME_PLACEHOLDER: &str = "__SB_RUNTIME_HOST__";
@@ -284,12 +284,9 @@ fn ensure_locked(cfg: &Config, msb: &Msb) -> Result<()> {
         msb.must(create_volume, true)?;
     }
 
-    let temp_name = format!("sb-{VM_NAME}-{}-{}.json", std::process::id(), random_hex(4));
-    let conf_path = std::env::temp_dir().join(temp_name);
-    fs::write(&conf_path, serde_json::to_string_pretty(&want.msb_conf())?)?;
-    let outcome = reuse(cfg, msb, &want, &fingerprint, &conf_path);
-    let _ = fs::remove_file(&conf_path);
-    outcome
+    let conf_json = serde_json::to_string_pretty(&want.msb_conf())?;
+    let conf_file = PrivateTempFile::create("sb-sb-main-", ".json", conf_json.as_bytes())?;
+    reuse(cfg, msb, &want, &fingerprint, conf_file.path())
 }
 
 fn reuse(

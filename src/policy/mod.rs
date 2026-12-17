@@ -9,14 +9,25 @@ use serde::{Deserialize, Serialize};
 use crate::bail;
 use crate::config::ceiling::{Ceiling, expand_path, under, valid_ip_or_port};
 use crate::config::yaml::load_as;
-use crate::error::Result;
+use crate::error::{Result, SbError};
 use crate::util::real_path;
 
+fn deserialize_null_default<'de, T, D>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: Default + serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<T> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(value.unwrap_or_default())
+}
+
 #[derive(Deserialize, Default)]
-#[serde(default)]
 struct SandboxYaml {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     imports: Vec<RawImport>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     network: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     paths: Vec<RawPath>,
 }
 
@@ -65,22 +76,24 @@ pub struct Plan {
     pub default_allow: Vec<String>,
 }
 
-fn git_lines(cwd: &str, args: &[&str]) -> Option<Vec<String>> {
+fn git_lines(cwd: &str, args: &[&str]) -> Result<Option<Vec<String>>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(cwd)
         .args(args)
         .output()
-        .ok()?;
+        .map_err(|io_err| {
+            SbError::msg(format!("找不到 Git 或 Git 不可用，请检查安装: {io_err}"))
+        })?;
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
-    Some(
+    Ok(Some(
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(|line| line.trim().to_string())
             .collect(),
-    )
+    ))
 }
 
 fn under_any(roots: &[String], path: &str) -> bool {
@@ -102,13 +115,29 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
         .filter(|root| Path::new(root).is_dir())
         .map(|root| real_path(Path::new(root)))
         .collect();
-    let git_info = git_lines(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"]);
-    let root = git_info
+    let combined = git_lines(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"])?;
+    let root = combined
         .as_ref()
         .and_then(|lines| lines.first())
         .filter(|line| !line.is_empty())
         .cloned()
         .unwrap_or_else(|| cwd.to_string());
+    let git_common_dir = match combined.and_then(|lines| {
+        lines
+            .get(1)
+            .filter(|raw| !raw.is_empty())
+            .map(|raw| real_path(&Path::new(cwd).join(raw)))
+    }) {
+        Some(dir) => Some(dir),
+        // 热路径失败（非仓库 / bare / .git 子目录）后再单独取 git_common_dir，root 回退 cwd
+        None => git_lines(cwd, &["rev-parse", "--git-common-dir"])?.and_then(|lines| {
+            lines
+                .first()
+                .filter(|raw| !raw.is_empty())
+                .map(|raw| real_path(&Path::new(cwd).join(raw)))
+        }),
+    }
+    .unwrap_or_default();
     let project_root = real_path(Path::new(&root));
     if !under_any(&allowed_roots, &project_root) {
         bail!(
@@ -116,12 +145,6 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
             roots_text(ceiling)
         );
     }
-    let git_common_dir = git_info
-        .as_ref()
-        .and_then(|lines| lines.get(1))
-        .filter(|raw| !raw.is_empty())
-        .map(|raw| real_path(&Path::new(cwd).join(raw)))
-        .unwrap_or_default();
     if !git_common_dir.is_empty()
         && !under(&project_root, &git_common_dir)
         && !under_any(&allowed_roots, &git_common_dir)

@@ -9,21 +9,39 @@ use crate::error::{Result, SbError};
 
 pub const DEFAULT_IMAGE: &str = "ghcr.io/shelken/agent-sandbox/guest@sha256:72ef569509d5a386f3f906c00bdf45e9d2faac74adac4daa31ede17d5e642a7b";
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct RawVolume {
-    pub name: Option<String>,
-    pub size: Option<String>,
+    pub name: String,
+    pub size: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+fn default_volume() -> RawVolume {
+    RawVolume {
+        name: "sb-main-data".to_string(),
+        size: "8G".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct RawNetwork {
     pub policy: Option<String>,
     pub allow: Option<Vec<String>>,
     pub default_grant: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+fn default_network() -> RawNetwork {
+    RawNetwork {
+        policy: Some("public".to_string()),
+        allow: Some(vec![
+            "public".to_string(),
+            "dns".to_string(),
+            "private".to_string(),
+        ]),
+        default_grant: None,
+        extra: Map::new(),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -34,17 +52,61 @@ pub struct RawSecret {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+// mount_roots 省略时回退 ~/workspace，但显式写 null（或空值）必须解析为空数组以拒绝所有项目
+fn deserialize_null_as_empty<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let roots: Option<Vec<String>> = Deserialize::deserialize(deserializer)?;
+    Ok(Some(roots.unwrap_or_default()))
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct RawCeiling {
-    pub image: Option<String>,
-    pub cpus: Option<i64>,
-    pub memory: Option<String>,
-    pub volume: Option<RawVolume>,
+    #[serde(default = "default_image")]
+    pub image: String,
+    #[serde(default = "default_cpus")]
+    pub cpus: i64,
+    #[serde(default = "default_memory")]
+    pub memory: String,
+    #[serde(default = "default_volume")]
+    pub volume: RawVolume,
+    #[serde(default, deserialize_with = "deserialize_null_as_empty")]
     pub mount_roots: Option<Vec<String>>,
-    pub network: Option<RawNetwork>,
+    #[serde(default = "default_network")]
+    pub network: RawNetwork,
     pub secrets: Option<BTreeMap<String, RawSecret>>,
     pub idle_timeout: Option<String>,
+}
+
+impl Default for RawCeiling {
+    // RawConfig::default()（无配置文件时）依赖它，字段默认必须与 serde default 一致
+    fn default() -> Self {
+        Self {
+            image: default_image(),
+            cpus: default_cpus(),
+            memory: default_memory(),
+            volume: default_volume(),
+            mount_roots: None,
+            network: default_network(),
+            secrets: None,
+            idle_timeout: None,
+        }
+    }
+}
+
+fn default_image() -> String {
+    DEFAULT_IMAGE.to_string()
+}
+
+fn default_cpus() -> i64 {
+    4
+}
+
+fn default_memory() -> String {
+    "8G".to_string()
 }
 
 #[derive(Debug, Clone)]
@@ -94,52 +156,40 @@ pub(crate) fn ensure_non_empty(items: &[String], label: &str) -> Result<()> {
 
 impl Ceiling {
     pub fn from_raw(raw: RawCeiling, home: &str, location: &str) -> Result<Self> {
-        let volume = raw.volume.unwrap_or_default();
+        let volume = raw.volume;
+        if volume.name.is_empty() || volume.size.is_empty() {
+            bail!("{location} 的 volume.name 与 volume.size 不能为空");
+        }
         let roots = raw
             .mount_roots
             .unwrap_or_else(|| vec!["~/workspace".to_string()]);
         ensure_non_empty(&roots, &format!("{location} 的 mount_roots"))?;
         let mount_roots = roots.iter().map(|root| expand_path(root, home)).collect();
-        let (network, allow, default_grants) = match raw.network {
-            Some(raw_network) => {
-                let mut network = Map::new();
-                if let Some(policy) = raw_network.policy {
-                    network.insert("policy".to_string(), Value::String(policy));
-                }
-                let allow = match raw_network.allow {
-                    Some(items) => {
-                        ensure_non_empty(&items, &format!("{location} 的 network.allow"))?;
-                        network.insert("allow".to_string(), json!(&items));
-                        items
-                    }
-                    None => Vec::new(),
-                };
-                let default_grants = match raw_network.default_grant {
-                    Some(grants) => {
-                        for grant in &grants {
-                            if !valid_ip_port(grant) {
-                                bail!("{location} network.default_grant 只接受 IP:端口: {grant}");
-                            }
-                        }
-                        grants
-                    }
-                    None => Vec::new(),
-                };
-                network.extend(raw_network.extra);
-                (network, allow, default_grants)
+        let raw_network = raw.network;
+        let mut network = Map::new();
+        if let Some(policy) = raw_network.policy {
+            network.insert("policy".to_string(), Value::String(policy));
+        }
+        let allow = match raw_network.allow {
+            Some(items) => {
+                ensure_non_empty(&items, &format!("{location} 的 network.allow"))?;
+                network.insert("allow".to_string(), json!(&items));
+                items
             }
-            None => {
-                let allow = vec![
-                    "public".to_string(),
-                    "dns".to_string(),
-                    "private".to_string(),
-                ];
-                let mut network = Map::new();
-                network.insert("policy".to_string(), json!("public"));
-                network.insert("allow".to_string(), json!(&allow));
-                (network, allow, Vec::new())
-            }
+            None => Vec::new(),
         };
+        let default_grants = match raw_network.default_grant {
+            Some(grants) => {
+                for grant in &grants {
+                    if !valid_ip_port(grant) {
+                        bail!("{location} network.default_grant 只接受 IP:端口: {grant}");
+                    }
+                }
+                grants
+            }
+            None => Vec::new(),
+        };
+        network.extend(raw_network.extra);
         let default_allow = allow
             .iter()
             .filter(|item| item.starts_with("host:tcp:"))
@@ -158,11 +208,11 @@ impl Ceiling {
             secrets.insert(name, Value::Object(value));
         }
         Ok(Self {
-            image: raw.image.unwrap_or_else(|| DEFAULT_IMAGE.to_string()),
-            cpus: raw.cpus.unwrap_or(4),
-            memory: raw.memory.unwrap_or_else(|| "8G".to_string()),
-            volume_name: volume.name.unwrap_or_else(|| "sb-main-data".to_string()),
-            volume_size: volume.size.unwrap_or_else(|| "8G".to_string()),
+            image: raw.image,
+            cpus: raw.cpus,
+            memory: raw.memory,
+            volume_name: volume.name,
+            volume_size: volume.size,
             mount_roots,
             network,
             default_grants,

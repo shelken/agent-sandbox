@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -11,14 +11,18 @@ use serde_json::{Value, json};
 
 use sb::config::Config;
 use sb::config::yaml::load_value;
+use sb::delegate::nodes::gc_local;
 use sb::delegate::{
-    AgentKind, DelegateMode, TaskStatus, normalize_repo, validate_git_ref_name, validate_task_id,
+    AgentKind, DelegateMode, TaskStatus, normalize_repo, parse_positive_f64, validate_git_ref_name,
+    validate_task_id,
 };
 use sb::error::Result as SbResult;
 use sb::policy;
 use sb::policy::approval::{self, ApprovalState};
 use sb::runtime::snapshot;
-use sb::util::{find_in_path, parse_iso_timestamp, random_hex, real_path};
+use sb::util::{
+    PrivateTempFile, find_in_path, parse_iso_timestamp, random_hex, real_path, sha256_hex,
+};
 
 const GUEST_PLAN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/guest/plan.sh");
 const SB_BIN: &str = env!("CARGO_BIN_EXE_sb");
@@ -628,4 +632,230 @@ fn utility_parsers_delegate_validation_and_binary_cli_contract() {
     let value: Value = serde_json::from_slice(&out.stdout).expect("clean JSON stdout");
     assert_eq!(value["project_root"], real_path(&project));
     assert!(String::from_utf8_lossy(&out.stderr).contains("[sb:debug]"));
+}
+
+#[test]
+fn batch_regression_delegatedir_env_yaml_merge_and_null_semantics() {
+    let tmp = TempDir::new("batch0");
+    let home = tmp.path().join("home");
+    let xdg = tmp.path().join("xdg");
+
+    // 空 delegate.root_dir 回退默认 .delegate 目录
+    let workspace = home.join("workspace");
+    write_config(
+        &xdg,
+        &format!(
+            "mount_roots:\n  - \"{}\"\ndelegate:\n  root_dir: \"\"\n",
+            workspace.display()
+        ),
+    );
+    let cfg = Config::load_from_env(&base_env(&home, &xdg)).unwrap();
+    assert!(
+        cfg.delegate_root_dir.ends_with("/workspace/.delegate"),
+        "{}",
+        cfg.delegate_root_dir
+    );
+
+    // 无关非 UTF-8 环境变量不影响 sb 启动（子进程隔离，不污染当前进程环境）
+    let workspace_proj = workspace.join("env-proj");
+    init_repo(&workspace_proj);
+    let non_utf8_out = Command::new(SB_BIN)
+        .args(["plan", "--json"])
+        .current_dir(&workspace_proj)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("OTHER_NON_UTF8", OsStr::from_bytes(b"\xff\xfe"))
+        .env_remove("SB_CONFIG")
+        .output()
+        .unwrap();
+    assert!(
+        non_utf8_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&non_utf8_out.stderr)
+    );
+
+    // mount_roots: null 解析为空列表，拒绝一切项目
+    write_config(&xdg, "mount_roots: null\n");
+    let cfg = Config::load_from_env(&base_env(&home, &xdg)).unwrap();
+    assert!(cfg.ceiling.mount_roots.is_empty());
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    assert!(
+        err_text(policy::resolve_plan(
+            outside.to_str().unwrap(),
+            &cfg.ceiling,
+            &cfg.home,
+            &cfg.config_source
+        ))
+        .contains("超出沙箱能力上限")
+    );
+
+    // network: null / image: null / volume: { name: v } 报错或拒绝
+    for (yaml, expected) in [
+        (
+            "mount_roots:\n  - ~/workspace\nnetwork: null\n",
+            "expected struct RawNetwork",
+        ),
+        (
+            "mount_roots:\n  - ~/workspace\nimage: null\n",
+            "expected a string",
+        ),
+        (
+            "mount_roots:\n  - ~/workspace\nvolume:\n  name: v\n",
+            "missing field `size`",
+        ),
+    ] {
+        write_config(&xdg, yaml);
+        let err = err_text(Config::load_from_env(&base_env(&home, &xdg)));
+        assert!(err.contains(expected), "{yaml} -> {err}");
+    }
+
+    // YAML 合并键 <<: *alias 展开，显式键优先
+    let merged_yaml = tmp.path().join("merged.yaml");
+    write(
+        &merged_yaml,
+        "base: &b\n  cpus: 4\n  memory: 8G\noverride:\n  <<: *b\n  cpus: 8\n",
+    );
+    let value = load_value(&merged_yaml).unwrap();
+    assert_eq!(value["override"]["cpus"], json!(8));
+    assert_eq!(value["override"]["memory"], json!("8G"));
+
+    // 纯 null / 空注释 .sandbox.yaml 规范化哈希 = sha256("null\n")
+    let sandbox = tmp.path().join(".sandbox.yaml");
+    write(&sandbox, "null");
+    assert_eq!(
+        approval::content_hash(&sandbox).unwrap(),
+        sha256_hex(b"null\n")
+    );
+    write(&sandbox, "# only comment\n");
+    assert_eq!(
+        approval::content_hash(&sandbox).unwrap(),
+        sha256_hex(b"null\n")
+    );
+
+    // .sandbox.yaml 显式空列表（含 null）通过 resolve_plan 正常解析，且 .git/objects 保留 git_common_dir
+    write_config(
+        &xdg,
+        &format!("mount_roots:\n  - \"{}\"\n", workspace.display()),
+    );
+    let cfg = Config::load_from_env(&base_env(&home, &xdg)).unwrap();
+    let project = workspace.join("proj");
+    init_repo(&project);
+    write(
+        &project.join(".sandbox.yaml"),
+        "imports:\npaths:\nnetwork:\n",
+    );
+    let plan = policy::resolve_plan(
+        project.to_str().unwrap(),
+        &cfg.ceiling,
+        &cfg.home,
+        &cfg.config_source,
+    )
+    .unwrap();
+    assert!(plan.imports.is_empty() && plan.paths.is_empty() && plan.network.is_empty());
+
+    let objects_dir = project.join(".git/objects");
+    let objects_plan = policy::resolve_plan(
+        objects_dir.to_str().unwrap(),
+        &cfg.ceiling,
+        &cfg.home,
+        &cfg.config_source,
+    )
+    .unwrap();
+    assert_eq!(
+        objects_plan.git_common_dir,
+        real_path(&project.join(".git"))
+    );
+
+    // 缺 git（子进程空 PATH）时 plan 报错，绝不静默跳过仓库根审批
+    let no_git = Command::new(SB_BIN)
+        .arg("plan")
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("PATH", "")
+        .env_remove("SB_CONFIG")
+        .output()
+        .unwrap();
+    assert!(!no_git.status.success());
+    let no_git_err = String::from_utf8_lossy(&no_git.stderr);
+    assert!(no_git_err.contains("找不到 Git"), "{no_git_err}");
+}
+
+#[test]
+fn batch_regression_gc_permissions_private_tempfile_timeout_and_cli_exit_codes() {
+    let tmp = TempDir::new("batch1");
+    let home = tmp.path().join("home");
+    let xdg = tmp.path().join("xdg");
+    let root = tmp.path().join("delegated");
+    write_config(
+        &xdg,
+        &format!(
+            "mount_roots:\n  - ~/workspace\ndelegate:\n  root_dir: \"{}\"\n",
+            root.display()
+        ),
+    );
+    let cfg = Config::load_from_env(&base_env(&home, &xdg)).unwrap();
+
+    // 非 root 下 tasks/ 不可读时 gc_local 返回 Err 且绝不误删 repos/
+    if unsafe { libc::geteuid() } != 0 {
+        let tasks = root.join("tasks");
+        let task_id = "20260101-123456-abcd";
+        let task_dir = tasks.join(task_id);
+        let repo_dir = root.join("repos/other/sample.git");
+        write(&task_dir.join("meta.json"), "{}");
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::set_permissions(&tasks, fs::Permissions::from_mode(0o000)).unwrap();
+        let summary = gc_local(&cfg, 0.0, true, false, "local");
+        fs::set_permissions(&tasks, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(summary.is_err(), "tasks 不可读时 gc_local 必须报错");
+        assert!(repo_dir.is_dir(), "扫描失败时仓库缓存不能被误删");
+    }
+
+    // PrivateTempFile 创建权限 0600 且 Drop 后自动删除
+    let temp = PrivateTempFile::create("sb-test-", ".json", b"{}").unwrap();
+    let mode = fs::metadata(temp.path()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let path = temp.path().to_path_buf();
+    drop(temp);
+    assert!(!path.exists(), "Drop 后自动删除");
+
+    // write_atomic_private 落盘权限 0600
+    let target = tmp.path().join("private.json");
+    sb::util::write_atomic_private(&target, b"{}").unwrap();
+    let mode = fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // 超范围 timeout 被拒绝而不是 panic
+    for bad in ["1e30", "1e400"] {
+        assert!(parse_positive_f64(bad).is_err(), "{bad}");
+    }
+    assert!(parse_positive_f64("0.1").is_ok());
+
+    // CLI 退出码契约（兼容旧版 py/sb/cli.py）
+    let sb = |args: &[&str]| -> i32 {
+        Command::new(SB_BIN)
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env_remove("SB_CONFIG")
+            .output()
+            .unwrap()
+            .status
+            .code()
+            .unwrap()
+    };
+    assert_eq!(sb(&["delegate"]), 0);
+    assert_eq!(sb(&[]), 1);
+    assert_eq!(sb(&["sync", "extra"]), 1);
+    assert_eq!(
+        sb(&[
+            "delegate",
+            "wait",
+            "20260101-000000-abcd",
+            "--timeout",
+            "1e30"
+        ]),
+        1
+    );
 }

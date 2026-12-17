@@ -1,8 +1,8 @@
 use std::ffi::CStr;
 use std::fmt::Write as _;
-use std::fs;
-use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
@@ -148,6 +148,53 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     Ok(written?)
+}
+
+// 0600 独占创建临时文件，写入后原子 rename 到目标，避免内容以默认 umask 权限落地
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temporary = path.with_file_name(format!(".sb-tmp-{}", random_hex(6)));
+    let written =
+        write_private_create(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    Ok(written?)
+}
+
+fn write_private_create(path: &Path, bytes: &[u8]) -> std::result::Result<(), std::io::Error> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    Ok(())
+}
+
+// RAII 私有临时文件：Drop 时自动删除，0600 独占创建防止 /tmp 下的符号链接与竞争
+pub struct PrivateTempFile {
+    path: PathBuf,
+}
+
+impl PrivateTempFile {
+    pub fn create(prefix: &str, suffix: &str, bytes: &[u8]) -> Result<Self> {
+        let path = std::env::temp_dir().join(format!("{prefix}{}{suffix}", random_hex(8)));
+        if let Err(error) = write_private_create(&path, bytes) {
+            let _ = fs::remove_file(&path);
+            return Err(error.into());
+        }
+        Ok(Self { path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateTempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 pub fn shell_quote(value: &str) -> String {

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::bail;
 use crate::config::Config;
 use crate::error::{Result, SbError};
-use crate::util::{exit_code, find_in_path, resolve_executable, write_atomic};
+use crate::util::{exit_code, find_in_path, resolve_executable, write_atomic_private};
 
 const MISSING: &str = "找不到 msb，请执行 mise use -g microsandbox";
 const FINGERPRINT_LABEL: &str = "ceiling_fingerprint";
@@ -125,7 +125,7 @@ impl<'a> Msb<'a> {
                 "disable_metrics_sample": true,
             },
         });
-        write_atomic(path, serde_json::to_string_pretty(&conf)?.as_bytes())
+        write_atomic_private(path, serde_json::to_string_pretty(&conf)?.as_bytes())
     }
 
     fn find(&self) -> Option<PathBuf> {
@@ -228,7 +228,10 @@ impl<'a> Msb<'a> {
             command.stdout(stderr_stdio()?);
         }
         let status = command.status()?;
-        Ok(exit_code(&status))
+        let rc = exit_code(&status);
+        // 进程被信号终止时按 POSIX 惯例返回 128+信号号（如 SIGINT=130），exit_code 的负值
+        // 只供 worker.rs 记录 agent_rc 用
+        Ok(if rc < 0 { 128 - rc } else { rc })
     }
 
     pub fn run(

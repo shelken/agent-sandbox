@@ -198,7 +198,7 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
         tasks_failed: 0,
         worktrees: 0,
     };
-    for entry in iter_local_tasks(cfg) {
+    for entry in iter_local_tasks(cfg)? {
         delegate.tasks_total += 1;
         if entry.dir.join("work").is_dir() {
             delegate.worktrees += 1;
@@ -329,7 +329,7 @@ pub fn gc_local(
     let mut reclaimed_bytes: i64 = 0;
     let mut referenced_repos: HashSet<String> = HashSet::new();
 
-    for entry in iter_local_tasks(cfg) {
+    for entry in iter_local_tasks(cfg)? {
         let path = entry.dir;
         let task_id = entry.id;
         let meta = entry.meta;

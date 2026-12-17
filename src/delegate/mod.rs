@@ -6,6 +6,7 @@ pub mod worker;
 use std::fs;
 use std::io::Read;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use serde::Serialize;
@@ -31,6 +32,14 @@ pub fn parse_positive_f64(raw: &str) -> std::result::Result<f64, String> {
         .map_err(|_| format!("需要大于 0 的秒数，收到: {raw}"))?;
     if !value.is_finite() || value <= 0.0 {
         return Err(format!("需要大于 0 的秒数，收到: {raw}"));
+    }
+    // 超出 Duration/Instant 可表示范围的值会在后续加法中 panic，这里提前拒绝
+    let representable = Duration::try_from_secs_f64(value)
+        .ok()
+        .and_then(|dur| Instant::now().checked_add(dur))
+        .is_some();
+    if !representable {
+        return Err(format!("秒数超出可表示范围，收到: {raw}"));
     }
     Ok(value)
 }
@@ -387,7 +396,7 @@ fn cmd_ls(cfg: &Config, args: LsArgs) -> Result<i32> {
     } = args;
     let node = node.unwrap_or_else(|| cfg.delegate_default_node.clone());
     let tasks: Vec<TaskMeta> = if is_local_node(&node) {
-        list_local_tasks(cfg)
+        list_local_tasks(cfg)?
     } else {
         fetch_remote_json(&node, ["_delegate", "ls"], None, &[])?
     };
@@ -520,7 +529,7 @@ pub fn cmd_internal(cfg: &Config, msb: &Msb, command: InternalDelegateCommand) -
             worker::run_worker(cfg, msb, validate_task_id(&task_id)?)
         }
         InternalDelegateCommand::Ls => {
-            println!("{}", serde_json::to_string(&list_local_tasks(cfg))?);
+            println!("{}", serde_json::to_string(&list_local_tasks(cfg)?)?);
             Ok(0)
         }
         InternalDelegateCommand::Log { task_id } => {

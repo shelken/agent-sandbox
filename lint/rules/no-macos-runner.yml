@@ -4,22 +4,59 @@ severity: error
 message: 禁止在 GitHub Actions workflow 中使用 macOS runner（排队久且配额消耗高）
 note: |
   优先在 ubuntu-24.04 上交叉编译（例如 Rust 使用 cargo-zigbuild 编译 aarch64-apple-darwin）。
-  若确有必须使用 macOS runner 的场景（如 macOS 原生框架集成测试），在对应行尾添加注释豁免并说明理由：
+  若确有必须使用 macOS runner 的场景（如 macOS 原生框架集成测试），在对应行尾或上一行添加注释豁免并说明理由：
   runs-on: macos-15 # ast-grep-ignore: no-macos-runner（说明理由）
 files:
   - .github/workflows/*.yml
   - .github/workflows/*.yaml
 rule:
-  kind: block_mapping_pair
-  all:
-    - has:
-        field: key
-        regex: ^(runs-on|os|runner)$
-    - has:
-        field: value
-        any:
-          - regex: ^['"]?macos(-|$)
-          - has:
-              stopBy: end
-              kind: string_scalar
-              regex: ^macos(-|$)
+  any:
+    - kind: block_mapping_pair
+      all:
+        - has:
+            field: key
+            regex: ^['"]?runs-on['"]?$
+        - has:
+            field: value
+            any:
+              - regex: ^['"]?macos(-|$)
+              - has:
+                  stopBy: end
+                  kind: string_scalar
+                  regex: ^macos(-|$)
+    - kind: block_mapping_pair
+      all:
+        - inside:
+            stopBy: end
+            kind: block_mapping_pair
+            has:
+              field: key
+              regex: ^['"]?matrix['"]?$
+        - has:
+            field: value
+            any:
+              - regex: ^['"]?macos(-|$)
+              - has:
+                  stopBy: end
+                  kind: string_scalar
+                  regex: ^macos(-|$)
+    - kind: flow_pair
+      all:
+        - any:
+            - has:
+                field: key
+                regex: ^['"]?runs-on['"]?$
+            - inside:
+                stopBy: end
+                kind: block_mapping_pair
+                has:
+                  field: key
+                  regex: ^['"]?matrix['"]?$
+        - has:
+            field: value
+            any:
+              - regex: ^['"]?macos(-|$)
+              - has:
+                  stopBy: end
+                  kind: string_scalar
+                  regex: ^macos(-|$)
