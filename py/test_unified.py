@@ -356,6 +356,30 @@ class UnifiedTest(unittest.TestCase):
         ]
         self.assertTrue(sync_calls)
 
+    def test_doctor_is_read_only_and_reports_missing_msb(self):
+        env = self.test_env
+        home = env.home
+        sandboxes = home / "Data" / "sandboxes"
+
+        result = env.sb("doctor")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cfg = env.cfg()
+        self.assertIn(f"配置: {cfg.config_source}", result.stdout)
+        self.assertIn(f"挂载根: {', '.join(cfg.ceiling.mount_roots)}", result.stdout)
+        self.assertFalse(sandboxes.exists())
+        self.assertEqual(list((home / "workspace").iterdir()), [env.project])
+        state = env.state()
+        self.assertEqual(state["calls"][-1], ["doctor"])
+        self.assertIsNone(state["envs"][-1]["MSB_CONFIG_PATH"])
+
+        (env.tmp / "bin" / "msb").unlink()
+        gitdir = env.tmp / "gitbin"
+        gitdir.mkdir()
+        (gitdir / "git").symlink_to(shutil.which("git"))
+        result = env.sb("doctor", PATH=str(gitdir))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("mise use -g microsandbox", result.stderr)
+
     def test_guest_launcher_standalone_and_optional_nix_store(self):
         for script in sorted(GUEST_DIR.glob("*.sh")):
             result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)

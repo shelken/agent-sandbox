@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from .msb import Msb
 from .plan import Plan, resolve_plan
 
 USAGE = """用法:
+sb doctor            检查 Git、全局配置和 microsandbox 宿主环境
 sb up                创建或启动主 VM (sb-main)，已运行且上限一致则复用，上限变化且空闲则重建
 sb down              停止主 VM
 sb rm [--force]       删除主 VM，保留数据卷；有运行中上下文时拒绝，--force 强制删除
@@ -29,11 +31,28 @@ sb nodes [--json]    查看本机与远端节点的 VM、委派任务与磁盘�
 sb gc [--dry-run]    清理节点上过期的委派任务与未引用仓库缓存"""
 
 
+def _check_git() -> None:
+    if not shutil.which("git"):
+        raise SbError("找不到 Git，请先安装 Git 并加入 PATH")
+
+
 def _plan(cfg: Config) -> Plan:
+    _check_git()
     return resolve_plan(os.getcwd(), cfg.ceiling, cfg.home, cfg.config_source)
 
 
+def doctor(cfg: Config, msb: Msb, args: list[str]) -> int:
+    _check_git()
+    if subprocess.run(["git", "--version"], capture_output=True).returncode != 0:
+        raise SbError("Git 不可用，请检查安装")
+    print(f"配置: {cfg.config_source}", flush=True)
+    print(f"挂载根: {', '.join(cfg.ceiling.mount_roots)}", flush=True)
+    msb.ensure_installed()
+    return msb.run("doctor")
+
+
 def up(cfg: Config, msb: Msb, args: list[str]) -> int:
+    msb.ensure_installed()
     vm.ensure(cfg, msb)
     return 0
 
@@ -87,6 +106,7 @@ def trust(cfg: Config, msb: Msb, args: list[str]) -> int:
 def sync_cmd(cfg: Config, msb: Msb, args: list[str]) -> int:
     if args:
         raise SbError("sb sync 不接受参数")
+    msb.ensure_installed()
     vm.prepare(cfg)
     vm.ensure_running(cfg, msb)
     print(f"[sb] 正在沙箱 {VM_NAME} 内执行工具与插件补齐 (sb sync)...", file=sys.stderr)
@@ -115,6 +135,7 @@ def run(cfg: Config, msb: Msb, args: list[str]) -> int:
     p = _plan(cfg)
     if approvals.state(cfg, p.project_root) == "unapproved":
         raise SbError(f"{p.project_root}/.sandbox.yaml 未批准，或批准后已变更。先执行 sb plan 查看授权内容，确认后执行 sb trust")
+    msb.ensure_installed()
     _snapshot(cfg)
     ctx_id = f"ctx_{int(time.time())}_{secrets.randbits(64)}"
 
@@ -165,6 +186,7 @@ def _stage_imports(cfg: Config, msb: Msb, ctx_id: str, p: Plan) -> None:
 
 
 COMMANDS = {
+    "doctor": doctor,
     "up": up,
     "down": down,
     "rm": rm,
@@ -194,7 +216,7 @@ def main(argv: list[str]) -> int:
     try:
         cfg = Config.load()
         return COMMANDS[cmd](cfg, Msb(cfg), args)
-    except SbError as e:
+    except (SbError, OSError, json.JSONDecodeError) as e:
         print(f"[-] 错误: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
