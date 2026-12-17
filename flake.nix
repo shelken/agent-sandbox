@@ -27,6 +27,15 @@
         ];
       };
 
+      lintSrc = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./sgconfig.yml
+          ./lint
+          ./.github/workflows
+        ];
+      };
+
       lib = {
         mkSb =
           { pkgs }:
@@ -64,12 +73,19 @@
             git
             bashInteractive
             nixfmt
+            ast-grep
           ];
         };
       });
 
       checks = forAllSystems (pkgs: {
         host-tests = self.packages.${pkgs.stdenv.hostPlatform.system}.sb;
+        lint = pkgs.runCommand "sb-lint" { nativeBuildInputs = [ pkgs.ast-grep ]; } ''
+          cd ${lintSrc}
+          ast-grep test --skip-snapshot-tests
+          ast-grep scan
+          touch "$out"
+        '';
       });
     };
 }
