@@ -53,7 +53,7 @@ def _git(cwd: str, *args: str) -> subprocess.CompletedProcess[str]:
 _IMPORT_TARGET = re.compile(r"^(~/|/)[^/]")
 
 
-def resolve_plan(cwd: str, ceiling: Ceiling, home: str) -> Plan:
+def resolve_plan(cwd: str, ceiling: Ceiling, home: str, config_source: str = "sb.yaml") -> Plan:
     allowed_roots = [os.path.realpath(r) for r in ceiling.mount_roots if os.path.isdir(r)]
 
     in_git = _git(cwd, "rev-parse", "--is-inside-work-tree").returncode == 0
@@ -63,7 +63,11 @@ def resolve_plan(cwd: str, ceiling: Ceiling, home: str) -> Plan:
     project_root = os.path.realpath(project_root or cwd)
 
     if not _under_any(allowed_roots, project_root):
-        raise SbError(f"当前项目根目录 {project_root} 超出沙箱能力上限 (未落在 sb.yaml mount_roots 挂载根内)")
+        roots = "、".join(ceiling.mount_roots) or "（无）"
+        raise SbError(
+            f"当前项目根目录 {project_root} 超出沙箱能力上限 (未落在 {config_source} 的 mount_roots 挂载根内)。"
+            f"当前允许的挂载根: {roots}；如需纳入，请在 {config_source} 的 mount_roots 中添加对应目录"
+        )
 
     git_common_dir = ""
     if in_git:

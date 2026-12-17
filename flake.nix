@@ -49,6 +49,7 @@
                 sbConfig != null
               ) ''export SB_CONFIG_FILE="''${SB_TEST_CONFIG:-${sbConfig}}"''}
               export PYTHONPATH=${pySrc}
+              export SB_GUEST_DIR=${./guest}
               exec python3 -P -m sb "$@"
             '';
           };

@@ -12,6 +12,17 @@ IP = r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"
 IP_PORT = re.compile(rf"^{IP}:[0-9]+$")
 IP_OR_IP_PORT = re.compile(rf"^{IP}(:[0-9]+)?$")
 
+DEFAULT_IMAGE = "ghcr.io/shelken/agent-sandbox/guest@sha256:72ef569509d5a386f3f906c00bdf45e9d2faac74adac4daa31ede17d5e642a7b"
+_DEFAULTS: dict[str, Any] = {
+    "image": DEFAULT_IMAGE,
+    "cpus": 4,
+    "memory": "8G",
+    "volume": {"name": "sb-main-data", "size": "8G"},
+    "mount_roots": ["~/workspace"],
+    "network": {"policy": "public", "allow": ["public", "dns", "private"]},
+}
+
+
 def expand_path(p: str, home: str) -> str:
     if p == "~" or p.startswith("~/"):
         p = home + p[1:]
@@ -40,31 +51,46 @@ class Ceiling:
     def load(path: str, home: str) -> "Ceiling":
         if not os.path.isfile(path):
             raise SbError(f"找不到全局能力上限配置文件: {path}")
-        raw = load_mapping(path)
+        return Ceiling.from_mapping(load_mapping(path), home, "sb.yaml", defaults=False)
 
-        network = dict(required(raw, "network", dict, "sb.yaml"))
-        grants = str_list(network.pop("default_grant", None), "sb.yaml 的 network.default_grant")
+    @staticmethod
+    def from_mapping(raw: dict[str, Any], home: str, where: str = "sb.yaml", *, defaults: bool = False) -> "Ceiling":
+        if defaults:
+            merged = {**_DEFAULTS, **raw}
+            if isinstance(raw.get("volume"), dict):
+                merged["volume"] = {**_DEFAULTS["volume"], **raw["volume"]}
+            raw = merged
+
+        image = required(raw, "image", str, where)
+        cpus = required(raw, "cpus", int, where)
+        memory = required(raw, "memory", str, where)
+        volume = required(raw, "volume", dict, where)
+        volume_name = required(volume, "name", str, f"{where} 的 volume")
+        volume_size = required(volume, "size", str, f"{where} 的 volume")
+        network_raw = dict(required(raw, "network", dict, where))
+        mount_roots_raw = str_list(raw.get("mount_roots"), f"{where} 的 mount_roots")
+
+        grants = str_list(network_raw.pop("default_grant", None), f"{where} 的 network.default_grant")
         for grant in grants:
             if not IP_PORT.match(grant):
-                raise SbError(f"sb.yaml network.default_grant 只接受 IP:端口: {grant}")
-        allow = str_list(network.get("allow"), "sb.yaml 的 network.allow")
+                raise SbError(f"{where} network.default_grant 只接受 IP:端口: {grant}")
+        allow = str_list(network_raw.get("allow"), f"{where} 的 network.allow")
 
-        secrets = mapping(raw.get("secrets"), "sb.yaml 的 secrets")
+        secrets = mapping(raw.get("secrets"), f"{where} 的 secrets")
         for name, secret in secrets.items():
-            if not str_list(mapping(secret, f"sb.yaml 的 secrets.{name}").get("allow"), f"sb.yaml 的 secrets.{name}.allow"):
-                raise SbError(f"sb.yaml 的 secrets.{name} 至少要有一个 allow 目标，msb 不接受没有替换目标的 secret")
+            if not str_list(mapping(secret, f"{where} 的 secrets.{name}").get("allow"), f"{where} 的 secrets.{name}.allow"):
+                raise SbError(f"{where} 的 secrets.{name} 至少要有一个 allow 目标，msb 不接受没有替换目标的 secret")
 
-        volume = required(raw, "volume", dict, "sb.yaml")
         return Ceiling(
-            image=required(raw, "image", str, "sb.yaml"),
-            cpus=required(raw, "cpus", int, "sb.yaml"),
-            memory=required(raw, "memory", str, "sb.yaml"),
-            volume_name=required(volume, "name", str, "sb.yaml 的 volume"),
-            volume_size=required(volume, "size", str, "sb.yaml 的 volume"),
-            mount_roots=[expand_path(r, home) for r in str_list(raw.get("mount_roots"), "sb.yaml 的 mount_roots")],
-            network=network,
+            image=image,
+            cpus=cpus,
+            memory=memory,
+            volume_name=volume_name,
+            volume_size=volume_size,
+            mount_roots=[expand_path(r, home) for r in mount_roots_raw],
+            network=network_raw,
             default_grants=grants,
             default_allow=[a for a in allow if a.startswith("host:tcp:")],
             secrets=secrets,
-            idle_timeout=required(raw, "idle_timeout", str, "sb.yaml") if "idle_timeout" in raw else None,
+            idle_timeout=required(raw, "idle_timeout", str, where) if "idle_timeout" in raw else None,
         )

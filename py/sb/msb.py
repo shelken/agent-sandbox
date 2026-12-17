@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -30,6 +31,27 @@ class Msb:
         self._cfg = cfg
         self._bin: str | None = None
 
+    def _ensure_config(self) -> None:
+        path = self._cfg.msb_env["MSB_CONFIG_PATH"]
+        if self._cfg.msb_config or os.path.isfile(path):
+            return
+        directory = os.path.dirname(path)
+        os.makedirs(directory, exist_ok=True)
+        conf = {
+            "version": 1,
+            "home": self._cfg.msb_home,
+            "paths": {"cache": os.path.join(self._cfg.home, ".cache", "microsandbox")},
+            "sandbox_defaults": {"disable_metrics_sample": True},
+        }
+        fd, tmp = tempfile.mkstemp(prefix=".microsandbox-config.", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(conf, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
     @property
     def bin(self) -> str:
         if self._bin is None:
@@ -41,6 +63,7 @@ class Msb:
         return self._bin
 
     def run(self, *args: str, to_stderr: bool = False) -> int:
+        self._ensure_config()
         cmd = [self.bin, *args]
         env = self._cfg.msb_env
         if args[0] in ("create", "start") and self._cfg.host_credentials:
@@ -72,7 +95,10 @@ class Msb:
         return secrets
 
     def capture(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([self.bin, *args], capture_output=True, text=True, env=self._cfg.msb_env)
+        env = dict(self._cfg.msb_env)
+        if not self._cfg.msb_config and not os.path.isfile(env["MSB_CONFIG_PATH"]):
+            env.pop("MSB_CONFIG_PATH")
+        return subprocess.run([self.bin, *args], capture_output=True, text=True, env=env)
 
     def inspect(self, name: str) -> dict[str, Any] | None:
         r = self.capture("inspect", name, "--format", "json")

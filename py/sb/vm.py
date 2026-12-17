@@ -10,13 +10,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
 
-from . import sync
-from .config import VM_NAME, Config
+from . import snapshot, sync
+from .config import RUNTIME_MOUNT, VM_NAME, Config
 from .errors import SbError
 from .locks import LockTimeout, flock
 from .msb import Msb
 
 _MISE_PLACEHOLDER = "__SB_MISE_HOST__"
+_RUNTIME_PLACEHOLDER = "__SB_RUNTIME_HOST__"
 
 
 def log(msg: str) -> None:
@@ -36,11 +37,11 @@ def lifecycle_lock(cfg: Config, action: str) -> Iterator[None]:
 
 @dataclass(frozen=True)
 class Desired:
-
     conf: dict[str, Any]
     volume: str
     volume_size: str
     mise_host_dir: str
+    runtime_host_dir: str = ""
 
     @property
     def fingerprint(self) -> str:
@@ -48,28 +49,45 @@ class Desired:
         return hashlib.sha256((canon + "\n").encode()).hexdigest()
 
     def msb_conf(self) -> dict[str, Any]:
-        mounts = [m.replace(_MISE_PLACEHOLDER, self.mise_host_dir) if isinstance(m, str) else m for m in self.conf["mounts"]]
+        mounts: list[Any] = []
+        for mount in self.conf["mounts"]:
+            if isinstance(mount, str):
+                mount = mount.replace(_MISE_PLACEHOLDER, self.mise_host_dir).replace(_RUNTIME_PLACEHOLDER, self.runtime_host_dir)
+            mounts.append(mount)
         return {**self.conf, "mounts": mounts}
+
+
+def prepare(cfg: Config) -> None:
+    for root in cfg.ceiling.mount_roots:
+        os.makedirs(root, exist_ok=True)
+    if cfg.external_publish:
+        if not os.path.isdir(cfg.mise_host_dir):
+            raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
+    else:
+        for sub in ("", "data", "cache"):
+            os.makedirs(os.path.join(cfg.mise_host_dir, sub), exist_ok=True)
+    snapshot.ensure_published(cfg)
+    if cfg.runtime_dir:
+        snapshot.ensure_runtime(cfg)
 
 
 def desired(cfg: Config) -> Desired:
     ceiling = cfg.ceiling
+    roots = [os.path.realpath(r) for r in ceiling.mount_roots]
 
-    roots: list[str] = []
-    for r in ceiling.mount_roots:
-        os.makedirs(r, exist_ok=True)
-        roots.append(os.path.realpath(r))
-
-    if not os.path.isdir(os.path.join(cfg.publish_dir, "current")):
-        raise SbError(f"沙箱配置尚未发布：{cfg.publish_dir}/current 不存在，请先发布沙箱配置")
-    if not os.path.isdir(cfg.mise_host_dir):
-        raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
+    if cfg.external_publish:
+        current = os.path.join(cfg.publish_dir, "current")
+        if not os.path.isdir(current):
+            raise SbError(f"沙箱配置尚未发布：{current} 不存在，请先发布沙箱配置")
+        if not os.path.isdir(cfg.mise_host_dir):
+            raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
 
     mounts: list[Any] = [
         {"named": ceiling.volume_name, "target": cfg.guest_data_dir},
-        "/nix/store:/nix/store:ro,stat-virt=relaxed",
+        *(["/nix/store:/nix/store:ro,stat-virt=relaxed"] if cfg.mount_nix_store else []),
         f"{os.path.realpath(cfg.publish_dir)}:{cfg.guest_config_mount}:ro,stat-virt=relaxed",
         f"{_MISE_PLACEHOLDER}:{cfg.mise_guest_mount}:rw",
+        *([f"{_RUNTIME_PLACEHOLDER}:{RUNTIME_MOUNT}:ro,stat-virt=relaxed"] if cfg.runtime_dir else []),
         *[f"{r}:{r}" for r in roots],
     ]
     conf: dict[str, Any] = {
@@ -84,7 +102,8 @@ def desired(cfg: Config) -> Desired:
     # 空闲超时只在创建时生效（msb modify 不能改），与其他上限一样进 conf 从而进指纹：改它等于重建
     if ceiling.idle_timeout:
         conf["idle_timeout"] = ceiling.idle_timeout
-    return Desired(conf, ceiling.volume_name, ceiling.volume_size, os.path.realpath(cfg.mise_host_dir))
+    runtime_host_dir = os.path.realpath(cfg.runtime_dir) if cfg.runtime_dir else ""
+    return Desired(conf, ceiling.volume_name, ceiling.volume_size, os.path.realpath(cfg.mise_host_dir), runtime_host_dir)
 
 
 class BusyQueryError(Exception):
@@ -128,6 +147,7 @@ def ensure_running(cfg: Config, msb: Msb) -> None:
 
 
 def _ensure_locked(cfg: Config, msb: Msb) -> None:
+    prepare(cfg)
     want = desired(cfg)
     fp = want.fingerprint
 
@@ -161,7 +181,10 @@ def _ensure_locked(cfg: Config, msb: Msb) -> None:
             try:
                 busy = count_contexts(cfg, msb)
             except BusyQueryError as e:
-                raise SbError(f"无法确认主 VM {VM_NAME} 是否有上下文在运行，本次不重建。原因: {e}") from None
+                raise SbError(
+                    f"无法确认主 VM {VM_NAME} 是否有上下文在运行，本次不重建。原因: {e}；"
+                    "若刚从旧版升级，先执行 sb down 停止旧 VM 后重试"
+                ) from None
             if busy > 0:
                 raise SbError(f"能力上限已变，主 VM 有 {busy} 个上下文在运行，全部退出后再启动即按新上限重建。")
             log(f"[sb] 检测到能力上限变化且主 VM {VM_NAME} 空闲，正在重建 (保留数据盘 {want.volume})...")

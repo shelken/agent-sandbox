@@ -17,8 +17,8 @@
 
 | 步骤 | 验收条件 | 状态 |
 | --- | --- | --- |
-| P0.1 Debian slim Guest 镜像 | Debian slim 搭配官方预编译 `mise`，保留 ARM64 CI、GHCR 摘要锁定与 Renovate；提供标准 `/var/run` 与 glibc 加载器，不预装 Node.js 或 Agent | 进行中 |
-| P0.2 统一 Config、共享 `mise` 与统一运行时 | 合并单一 `Config`（含可选的只读 `/nix/store` 增强、凭证、下载改写、本地快照、委派默认节点、宿主命令提示与环境变量）、同机共享 `mise` 挂载与不可变版本快照（保执行位、原子切换） | 已确认 |
+| P0.1 Debian slim Guest 镜像 | Debian slim 搭配官方预编译 `mise`，保留 ARM64 CI、GHCR 摘要锁定与 Renovate；提供标准 `/var/run` 与 glibc 加载器，不预装 Node.js 或 Agent | 已完成（[#14](https://github.com/shelken/agent-sandbox/pull/14)，ARM64 CI 3 层 147.58 MiB，GHCR 摘要 `sha256:72ef5695...`） |
+| P0.2 统一 Config、共享 `mise` 与统一运行时 | 合并单一 `Config`（含可选的只读 `/nix/store` 增强、凭证、下载改写、本地快照、委派默认节点、宿主命令提示与环境变量）、同机共享 `mise` 挂载与不可变版本快照（保执行位、原子切换） | 进行中 |
 | P0.3 独立 CLI 分发与完整闭环真机验收 | 复用 [#7](https://github.com/shelken/agent-sandbox/pull/7) 打包方案；一次完成两条路径闭环验收：Nix 声明激活热更新 + 定制脚本 + 双 VM 共享 `mise` + 模型任务，以及无 Nix Mac 零配置安装跑通模型任务；等价通过后删除旧 Nix 专属拼装路径 | 已确认 |
 | P0.4 将宿主 `sb` CLI 从 Python 迁移到 Rust | 在未安装 Python 的 Mac 上，用 Rust 发布产物完成安装、初始化到模型任务，保留统一运行时、项目授权与隔离边界 | 已确认，P0.3 闭环后启动 |
 
