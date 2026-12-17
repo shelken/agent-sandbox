@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ -z "${SB_CONFIG_DIR:-}" && -f /run/sandbox-config/current/guest-env.sh ]]; then
+  # shellcheck source=/dev/null
+  source /run/sandbox-config/current/guest-env.sh
+fi
+
+export GIT_SSL_CAINFO="${GIT_SSL_CAINFO:-/etc/ssl/certs/ca-certificates.crt}"
+
 export MISE_CACHE_DIR="$SB_MISE_CACHE_DIR"
 export MISE_DOWNLOADS_DIR="$SB_MISE_DATA_DIR/downloads"
 mkdir -p "$MISE_DOWNLOADS_DIR"
@@ -23,5 +30,10 @@ mise install --yes
 mise reshim
 
 echo "[sb sync] 2. 执行工具 postInstall (重放插件清单)..."
-"$SB_POSTINSTALL_HOOK"
+post_hook="${SB_POSTINSTALL_HOOK:-$SB_CONFIG_DIR/post-install.sh}"
+if [[ -n "$post_hook" && -x "$post_hook" ]]; then
+  "$post_hook"
+else
+  echo "[sb sync] 跳过 postInstall 钩子（未提供或不可执行）"
+fi
 echo "[sb sync] 工具与插件补齐成功。"

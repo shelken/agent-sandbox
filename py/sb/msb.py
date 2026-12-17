@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -30,6 +31,26 @@ class Msb:
         self._cfg = cfg
         self._bin: str | None = None
 
+    def _ensure_config(self) -> None:
+        if self._cfg.msb_config_explicit or os.path.isfile(self._cfg.msb_config):
+            return
+        directory = os.path.dirname(self._cfg.msb_config)
+        os.makedirs(directory, exist_ok=True)
+        conf = {
+            "version": 1,
+            "home": self._cfg.msb_home,
+            "paths": {"cache": os.path.join(self._cfg.home, ".cache", "microsandbox")},
+            "sandbox_defaults": {"disable_metrics_sample": True},
+        }
+        fd, tmp = tempfile.mkstemp(prefix=".microsandbox-config.", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(conf, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self._cfg.msb_config)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
     @property
     def bin(self) -> str:
         if self._bin is None:
@@ -41,6 +62,7 @@ class Msb:
         return self._bin
 
     def run(self, *args: str, to_stderr: bool = False) -> int:
+        self._ensure_config()
         cmd = [self.bin, *args]
         env = self._cfg.msb_env
         if args[0] in ("create", "start") and self._cfg.host_credentials:
@@ -72,6 +94,7 @@ class Msb:
         return secrets
 
     def capture(self, *args: str) -> subprocess.CompletedProcess[str]:
+        self._ensure_config()
         return subprocess.run([self.bin, *args], capture_output=True, text=True, env=self._cfg.msb_env)
 
     def inspect(self, name: str) -> dict[str, Any] | None:

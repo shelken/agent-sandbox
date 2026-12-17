@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ! declare -F parse_plan >/dev/null 2>&1; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # shellcheck source=/dev/null
+  if [[ -f "${SB_CONFIG_DIR:-/run/sandbox-config/current}/guest-env.sh" ]]; then
+    source "${SB_CONFIG_DIR:-/run/sandbox-config/current}/guest-env.sh"
+  fi
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/plan.sh"
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/netns.sh"
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/registry.sh"
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/layout.sh"
+fi
+
 if [[ "${1:-}" == "--check-busy" ]]; then
   count_active_contexts
   exit 0
@@ -45,7 +61,7 @@ BWRAP_ARGS=(
   --dev /dev
   --tmpfs /tmp
   --tmpfs /run
-  --ro-bind /nix/store /nix/store
+  --ro-bind-try /nix/store /nix/store
   --ro-bind-try /.msb/tls /.msb/tls
   --bind "$SB_DATA_DIR" "$SB_DATA_DIR"
   --bind "$SB_MISE_LAYER" "$SB_MISE_LAYER"

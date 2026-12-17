@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
 
-from . import sync
+from . import snapshot, sync
 from .config import VM_NAME, Config
 from .errors import SbError
 from .locks import LockTimeout, flock
@@ -60,15 +60,18 @@ def desired(cfg: Config) -> Desired:
         os.makedirs(r, exist_ok=True)
         roots.append(os.path.realpath(r))
 
-    if not os.path.isdir(os.path.join(cfg.publish_dir, "current")):
-        raise SbError(f"沙箱配置尚未发布：{cfg.publish_dir}/current 不存在，请先发布沙箱配置")
-    if not os.path.isdir(cfg.mise_host_dir):
-        raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
+    publish_dir = snapshot.ensure_published(cfg)
+    if cfg.external_publish:
+        if not os.path.isdir(cfg.mise_host_dir):
+            raise SbError(f"共用 mise 目录不存在：{cfg.mise_host_dir}，请先初始化共用 mise 目录")
+    else:
+        for sub in ("", "data", "cache"):
+            os.makedirs(os.path.join(cfg.mise_host_dir, sub), exist_ok=True)
 
     mounts: list[Any] = [
         {"named": ceiling.volume_name, "target": cfg.guest_data_dir},
-        "/nix/store:/nix/store:ro,stat-virt=relaxed",
-        f"{os.path.realpath(cfg.publish_dir)}:{cfg.guest_config_mount}:ro,stat-virt=relaxed",
+        *(["/nix/store:/nix/store:ro,stat-virt=relaxed"] if cfg.mount_nix_store else []),
+        f"{os.path.realpath(publish_dir)}:{cfg.guest_config_mount}:ro,stat-virt=relaxed",
         f"{_MISE_PLACEHOLDER}:{cfg.mise_guest_mount}:rw",
         *[f"{r}:{r}" for r in roots],
     ]
