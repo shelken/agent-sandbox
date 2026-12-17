@@ -7,6 +7,7 @@ if ! declare -F parse_plan >/dev/null 2>&1; then
   if [[ -f "${SB_CONFIG_DIR:-/run/sandbox-config/current}/guest-env.sh" ]]; then
     source "${SB_CONFIG_DIR:-/run/sandbox-config/current}/guest-env.sh"
   fi
+  export MISE_PREFER_OFFLINE=1
   # shellcheck source=/dev/null
   source "$SCRIPT_DIR/plan.sh"
   # shellcheck source=/dev/null

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from . import approvals, delegate, mise_mirror, nodes, snapshot, sync, vm
+from . import approvals, delegate, mise_mirror, nodes, sync, vm
 from .config import VM_NAME, Config
 from .errors import SbError
 from .msb import Msb
@@ -30,7 +30,7 @@ sb gc [--dry-run]    清理节点上过期的委派任务与未引用仓库缓�
 
 
 def _plan(cfg: Config) -> Plan:
-    return resolve_plan(os.getcwd(), cfg.ceiling, cfg.home)
+    return resolve_plan(os.getcwd(), cfg.ceiling, cfg.home, cfg.config_source)
 
 
 def up(cfg: Config, msb: Msb, args: list[str]) -> int:
@@ -87,8 +87,8 @@ def trust(cfg: Config, msb: Msb, args: list[str]) -> int:
 def sync_cmd(cfg: Config, msb: Msb, args: list[str]) -> int:
     if args:
         raise SbError("sb sync 不接受参数")
+    vm.prepare(cfg)
     vm.ensure_running(cfg, msb)
-    snapshot.ensure_published(cfg)
     print(f"[sb] 正在沙箱 {VM_NAME} 内执行工具与插件补齐 (sb sync)...", file=sys.stderr)
     return sync.run_locked(cfg, msb)
 

@@ -95,8 +95,10 @@ class Msb:
         return secrets
 
     def capture(self, *args: str) -> subprocess.CompletedProcess[str]:
-        self._ensure_config()
-        return subprocess.run([self.bin, *args], capture_output=True, text=True, env=self._cfg.msb_env)
+        env = dict(self._cfg.msb_env)
+        if not self._cfg.msb_config and not os.path.isfile(env["MSB_CONFIG_PATH"]):
+            env.pop("MSB_CONFIG_PATH")
+        return subprocess.run([self.bin, *args], capture_output=True, text=True, env=env)
 
     def inspect(self, name: str) -> dict[str, Any] | None:
         r = self.capture("inspect", name, "--format", "json")

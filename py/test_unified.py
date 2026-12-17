@@ -89,39 +89,78 @@ class UnifiedTest(unittest.TestCase):
 
     def test_zero_config_defaults_and_shared_mise(self):
         env = self.test_env
+        home, tmp = env.home, env.tmp
+        workspace = home / "workspace"
+        sandboxes = home / "Data" / "sandboxes"
+
+        result = env.sb("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(workspace.iterdir()), [env.project])
+        self.assertFalse(sandboxes.exists())
+        self.assertTrue(any(record["MSB_CONFIG_PATH"] is None for record in env.state()["envs"]))
+
         result = env.sb("up")
         self.assertEqual(result.returncode, 0, result.stderr)
 
         state = env.state()
         mounts = state["vm"]["conf"]["mounts"]
-        mise_dir = Path(env.cfg().mise_host_dir)
-        publish_dir = env.home / "Data" / "sandboxes" / "config"
+        cfg = env.cfg()
+        mise_dir = Path(cfg.mise_host_dir)
+        publish_dir = sandboxes / "config"
+        msb_home = sandboxes / "msb"
+        runtime_dir = msb_home / "runtime"
 
-        workspace = env.home / "workspace"
         self.assertIn(f"{workspace}:{workspace}", mounts)
         self.assertFalse(any("/nix/store" in str(mount) for mount in mounts))
         self.assertTrue((mise_dir / "data").is_dir())
         self.assertTrue((mise_dir / "cache").is_dir())
         self.assertIn(f"{mise_dir.resolve()}:/opt/sandbox-mise:rw", mounts)
         self.assertIn(f"{publish_dir.resolve()}:/run/sandbox-config:ro,stat-virt=relaxed", mounts)
+        self.assertIn(f"{runtime_dir.resolve()}:/opt/sb/runtime:ro,stat-virt=relaxed", mounts)
 
         current = publish_dir / "current"
         self.assertTrue(current.is_symlink())
-        self.assertTrue(os.readlink(current).startswith("v-"))
-        launcher = current / "runtime" / "launcher.sh"
+        version = os.readlink(current)
+        self.assertRegex(version, r"^v-[0-9a-f]{16}$")
+        self.assertNotIn("runtime", os.listdir(publish_dir / version))
+        self.assertTrue((current / "guest-env.sh").is_file())
+        self.assertNotIn("MISE_PREFER_OFFLINE", (current / "guest-env.sh").read_text())
+
+        runtime_current = runtime_dir / "current"
+        self.assertTrue(runtime_current.is_symlink())
+        self.assertRegex(os.readlink(runtime_current), r"^v-[0-9a-f]{16}$")
+        launcher = runtime_current / "launcher.sh"
+        self.assertTrue(launcher.is_file())
         self.assertTrue(launcher.stat().st_mode & 0o111)
 
-        msb_home = env.home / "Data" / "sandboxes" / "msb"
         msb_config = msb_home / "microsandbox-config.json"
         config_data = json.loads(msb_config.read_text())
         self.assertEqual(config_data["version"], 1)
         self.assertEqual(config_data["home"], str(msb_home))
-        self.assertEqual(config_data["paths"]["cache"], str(env.home / ".cache" / "microsandbox"))
+        self.assertEqual(config_data["paths"]["cache"], str(home / ".cache" / "microsandbox"))
         self.assertTrue(config_data["sandbox_defaults"]["disable_metrics_sample"])
 
         expected_env = {"MSB_HOME": str(msb_home), "MSB_CONFIG_PATH": str(msb_config)}
         self.assertTrue(state["envs"])
-        self.assertTrue(all(recorded == expected_env for recorded in state["envs"]))
+        self.assertEqual(state["envs"][-1], expected_env)
+
+        self.assertEqual(cfg.runtime_dir, str(runtime_dir))
+        self.assertEqual(cfg.launcher, "/opt/sb/runtime/current/launcher.sh")
+        self.assertEqual(cfg.delegate_root_dir, str(workspace / ".delegate"))
+
+        fingerprint = state["vm"]["labels"]["ceiling_fingerprint"]
+        other_msb = tmp / "other-msb"
+        result = env.sb("status", MSB_HOME=str(other_msb))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"当前指纹: {fingerprint}", result.stdout)
+        self.assertIn("上限一致: consistent", result.stdout)
+        self.assertFalse(other_msb.exists())
+
+        bad_config = env.write_config("msb_config: 123\n")
+        result = env.sb("status")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("msb_config 必须是字符串", result.stderr)
+        self.assertIn(str(bad_config), result.stderr)
 
     def test_unified_yaml_enhancements_and_rebuild(self):
         env = self.test_env
@@ -203,65 +242,95 @@ class UnifiedTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("找不到 SB_CONFIG 指定的配置文件", result.stderr)
 
+        bad_config = tmp / "bad.yaml"
+        bad_config.write_text("host_credentials: 123\n")
+        result = env.sb("status", SB_CONFIG=str(bad_config))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(bad_config), result.stderr)
+        self.assertIn("host_credentials 必须是布尔值", result.stderr)
+
     def test_snapshot_permissions_filtering_idempotency_and_layout(self):
         env = self.test_env
         home, tmp = env.home, env.tmp
         agent_dir = home / ".pi" / "agent"
         (agent_dir / "skills").mkdir(parents=True)
-        (agent_dir / "settings.json").write_text('{"a": 1}\n')
-        run_script = agent_dir / "skills" / "run.sh"
-        run_script.write_text("#!/bin/sh\necho hi\n")
-        run_script.chmod(0o755)
         (agent_dir / "auth.json").write_text("SECRET\n")
-        (agent_dir / "sessions").mkdir()
-        (agent_dir / "sessions" / "s.json").write_text("x\n")
         (agent_dir / "skills" / "leak.key").write_text("k\n")
 
-        publish_dir = home / "Data" / "sandboxes" / "config"
-        data_dir = tmp / "data"
-        guest_config = {"config_mount": str(publish_dir), "contexts_dir": str(tmp / "ctx"), "data_dir": str(data_dir)}
-        env.write_config(json.dumps({"guest": guest_config}))
+        env.write_config("{}\n")
         cfg = env.cfg()
+        publish_dir = home / "Data" / "sandboxes" / "config"
 
         self.assertEqual(snapshot.ensure_published(cfg), str(publish_dir))
         current = publish_dir / "current"
-        first_version = os.readlink(current)
-        self.assertRegex(first_version, r"^v-[0-9a-f]{16}$")
+        excluded_version = os.readlink(current)
+        self.assertRegex(excluded_version, r"^v-[0-9a-f]{16}$")
+        self.assertEqual((current / "writable-roots").read_text(), "")
+        self.assertEqual((current / "declared-paths").read_text(), "")
+        self.assertFalse((current / ".pi").exists())
+
+        (agent_dir / "settings.json").write_text('{"a": 1}\n')
+        (agent_dir / "sessions").mkdir()
+        (agent_dir / "sessions" / "s.json").write_text("x\n")
+        run_script = agent_dir / "skills" / "run.sh"
+        run_script.write_text("#!/bin/sh\necho hi\n")
+        run_script.chmod(0o755)
+        external = home / ".agents" / "skills" / "ext"
+        external.mkdir(parents=True)
+        (external / "SKILL.md").write_text("# ext\n")
+        (agent_dir / "skills" / "ext").symlink_to(external)
+        (agent_dir / "skills" / "loop").symlink_to(agent_dir / "skills")
+
+        snapshot.ensure_published(cfg)
+        version = os.readlink(current)
+        self.assertRegex(version, r"^v-[0-9a-f]{16}$")
+        self.assertNotEqual(version, excluded_version)
         settings_file = current / ".pi" / "agent" / "settings.json"
         self.assertEqual(settings_file.stat().st_mode & 0o777, 0o644)
         self.assertEqual((current / ".pi" / "agent" / "skills" / "run.sh").stat().st_mode & 0o777, 0o755)
-        for hidden in ("auth.json", "sessions", "skills/leak.key"):
+        self.assertEqual((current / ".pi" / "agent" / "skills" / "ext" / "SKILL.md").read_text(), "# ext\n")
+        for hidden in ("auth.json", "sessions", "skills/leak.key", "skills/loop"):
             self.assertFalse((current / ".pi" / "agent" / hidden).exists())
         declared = (current / "declared-paths").read_text().splitlines()
         self.assertEqual(declared, [".pi/agent/settings.json", ".pi/agent/skills"])
         self.assertEqual((current / "writable-roots").read_text(), ".pi\n")
 
-        version_dir = publish_dir / first_version
+        version_dir = publish_dir / version
         before_stat = version_dir.stat()
         before_names = sorted(os.listdir(publish_dir))
         snapshot.ensure_published(cfg)
         after_stat = version_dir.stat()
         self.assertEqual((before_stat.st_ino, before_stat.st_mtime_ns), (after_stat.st_ino, after_stat.st_mtime_ns))
-        self.assertEqual(os.readlink(current), first_version)
+        self.assertEqual(os.readlink(current), version)
         self.assertEqual(sorted(os.listdir(publish_dir)), before_names)
 
         (agent_dir / "settings.json").write_text('{"a": 2}\n')
         snapshot.ensure_published(cfg)
         second_version = os.readlink(current)
-        self.assertNotEqual(second_version, first_version)
+        self.assertNotEqual(second_version, version)
         self.assertTrue(version_dir.is_dir())
-        updated_settings = publish_dir / second_version / ".pi" / "agent" / "settings.json"
-        self.assertEqual(updated_settings.read_text(), '{"a": 2}\n')
+        self.assertEqual((publish_dir / second_version / ".pi" / "agent" / "settings.json").read_text(), '{"a": 2}\n')
 
+        guest_env_text = (current / "guest-env.sh").read_text()
+        self.assertNotIn("MISE_PREFER_OFFLINE", guest_env_text)
+
+        data_dir = tmp / "data"
+        guest_env_copy = tmp / "guest-env-test.sh"
+        guest_env_copy.write_text(
+            guest_env_text.replace("/run/sandbox-config", str(publish_dir)).replace("/data", str(data_dir))
+        )
         layout_script = (
             "set -euo pipefail\n"
             'source "$1"\n'
-            'source "$2"\n'
+            'export SB_CONFIG_MOUNT="$2"\n'
+            'export SB_CONFIG_DIR="$2/current"\n'
+            'export SB_DATA_DIR="$3"\n'
+            'source "$4"\n'
             "prepare_declared_layout 0\n"
             'printf "%s\\n" "${LAYOUT_ARGS[@]}"\n'
         )
         layout_run = subprocess.run(
-            ["bash", "-c", layout_script, "x", str(current / "guest-env.sh"), str(GUEST_DIR / "layout.sh")],
+            ["bash", "-c", layout_script, "x", str(guest_env_copy), str(publish_dir), str(data_dir), str(GUEST_DIR / "layout.sh")],
             capture_output=True,
             text=True,
             env={"PATH": os.environ["PATH"]},
@@ -272,11 +341,11 @@ class UnifiedTest(unittest.TestCase):
         def has_triple(first, second, third):
             return any(layout_lines[i : i + 3] == [first, second, third] for i in range(len(layout_lines) - 2))
 
-        settings_backing = f"{current.resolve()}/.pi/agent/settings.json"
+        settings_backing = f"{(publish_dir / 'current').resolve()}/.pi/agent/settings.json"
         self.assertTrue(has_triple("--ro-bind", settings_backing, "/root/.pi/agent/settings.json"))
         self.assertTrue(has_triple("--bind", f"{data_dir}/home/.pi", "/root/.pi"))
 
-        env.write_config(json.dumps({"guest": guest_config, "tools": {"node": "20"}}))
+        env.write_config(json.dumps({"tools": {"node": "20"}}))
         sync_result = env.sb("sync")
         self.assertEqual(sync_result.returncode, 0, sync_result.stderr)
         self.assertIn('"node" = "20"', (current / "mise.toml").read_text())
@@ -296,10 +365,11 @@ class UnifiedTest(unittest.TestCase):
         scratch = Path(tempfile.mkdtemp(prefix="sb-ctx-"))
         self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
         env.update(SB_CONTEXTS_DIR=str(scratch), SB_DATA_DIR=str(scratch / "data"))
-        result = subprocess.run(["bash", str(GUEST_DIR / "launcher.sh")], capture_output=True, text=True, env=env)
+        result = subprocess.run(["bash", "-x", str(GUEST_DIR / "launcher.sh")], capture_output=True, text=True, env=env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("参数不足", result.stderr)
         self.assertNotIn("unbound variable", result.stderr)
+        self.assertIn("MISE_PREFER_OFFLINE=1", result.stderr)
 
         launcher_text = (GUEST_DIR / "launcher.sh").read_text()
         self.assertIn("--ro-bind-try /nix/store /nix/store", launcher_text)
