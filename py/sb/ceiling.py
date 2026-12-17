@@ -14,8 +14,14 @@ IP_OR_IP_PORT = re.compile(rf"^{IP}(:[0-9]+)?$")
 
 # PR #14 合并发布 Debian trixie-slim 新镜像后同步替换该摘要
 DEFAULT_IMAGE = "ghcr.io/shelken/agent-sandbox/guest@sha256:e9d091515b0ef429f714596e6e61b7f9a26e3f890fa3725e4c8bf707f735bb22"
-DEFAULT_NETWORK: dict[str, Any] = {"policy": "public", "allow": ["public", "dns", "private"], "default_grant": []}
-DEFAULT_VOLUME: dict[str, Any] = {"name": "sb-main-data", "size": "8G"}
+_DEFAULTS: dict[str, Any] = {
+    "image": DEFAULT_IMAGE,
+    "cpus": 4,
+    "memory": "8G",
+    "volume": {"name": "sb-main-data", "size": "8G"},
+    "mount_roots": ["~/workspace"],
+    "network": {"policy": "public", "allow": ["public", "dns", "private"]},
+}
 
 
 def expand_path(p: str, home: str) -> str:
@@ -46,29 +52,24 @@ class Ceiling:
     def load(path: str, home: str) -> "Ceiling":
         if not os.path.isfile(path):
             raise SbError(f"找不到全局能力上限配置文件: {path}")
-        return Ceiling.from_mapping(load_mapping(path), home, "sb.yaml", strict=True)
+        return Ceiling.from_mapping(load_mapping(path), home, "sb.yaml", defaults=False)
 
     @staticmethod
-    def from_mapping(raw: dict[str, Any], home: str, where: str = "config.yaml", *, strict: bool = True) -> "Ceiling":
-        if strict:
-            image = required(raw, "image", str, where)
-            cpus = required(raw, "cpus", int, where)
-            memory = required(raw, "memory", str, where)
-            volume = required(raw, "volume", dict, where)
-            volume_name = required(volume, "name", str, f"{where} 的 volume")
-            volume_size = required(volume, "size", str, f"{where} 的 volume")
-            network_raw = dict(required(raw, "network", dict, where))
-            mount_roots_raw = str_list(raw.get("mount_roots"), f"{where} 的 mount_roots")
-        else:
-            image = required(raw, "image", str, where) if "image" in raw else DEFAULT_IMAGE
-            cpus = required(raw, "cpus", int, where) if "cpus" in raw else 4
-            memory = required(raw, "memory", str, where) if "memory" in raw else "8G"
-            volume_raw = required(raw, "volume", dict, where) if "volume" in raw else {}
-            volume = {**DEFAULT_VOLUME, **volume_raw}
-            volume_name = required(volume, "name", str, f"{where} 的 volume")
-            volume_size = required(volume, "size", str, f"{where} 的 volume")
-            network_raw = dict(required(raw, "network", dict, where)) if "network" in raw else dict(DEFAULT_NETWORK)
-            mount_roots_raw = str_list(raw.get("mount_roots"), f"{where} 的 mount_roots") if "mount_roots" in raw else ["~/workspace"]
+    def from_mapping(raw: dict[str, Any], home: str, where: str = "sb.yaml", *, defaults: bool = False) -> "Ceiling":
+        if defaults:
+            merged = {**_DEFAULTS, **raw}
+            if isinstance(raw.get("volume"), dict):
+                merged["volume"] = {**_DEFAULTS["volume"], **raw["volume"]}
+            raw = merged
+
+        image = required(raw, "image", str, where)
+        cpus = required(raw, "cpus", int, where)
+        memory = required(raw, "memory", str, where)
+        volume = required(raw, "volume", dict, where)
+        volume_name = required(volume, "name", str, f"{where} 的 volume")
+        volume_size = required(volume, "size", str, f"{where} 的 volume")
+        network_raw = dict(required(raw, "network", dict, where))
+        mount_roots_raw = str_list(raw.get("mount_roots"), f"{where} 的 mount_roots")
 
         grants = str_list(network_raw.pop("default_grant", None), f"{where} 的 network.default_grant")
         for grant in grants:

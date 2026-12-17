@@ -15,45 +15,39 @@ VM_NAME = "sb-main"
 __all__ = ["Config", "DEFAULT_IMAGE", "VM_NAME"]
 
 
-def _str_map(value: Any, where: str) -> dict[str, str]:
+def _map(value: Any, where: str, home: str = "", expand: bool = False) -> dict[str, str]:
     out: dict[str, str] = {}
     for key, item in mapping(value, where).items():
         if not isinstance(key, str) or not key or not isinstance(item, str):
             raise SbError(f"{where} 必须是非空字符串到字符串的映射: {json.dumps({key: item}, ensure_ascii=False)}")
-        out[key] = item
+        out[key] = expand_path(item, home) if expand else item
     return out
 
 
-def _bool(value: Any, default: bool, where: str) -> bool:
-    if value is None:
-        return default
-    if not isinstance(value, bool):
-        raise SbError(f"{where} 必须是布尔值")
-    return value
-
-
-def _str(value: Any, default: str, where: str) -> str:
+def _opt(data: Mapping[str, Any], key: str, default: str, where: str) -> str:
+    value = data.get(key)
     if value is None:
         return default
     if not isinstance(value, str):
-        raise SbError(f"{where} 必须是字符串")
+        raise SbError(f"{where} 的 {key} 必须是字符串")
     return value
 
 
-def _mise_platform() -> str:
+def _platform() -> str:
     machine = platform.machine().lower()
-    if machine in ("arm64", "aarch64"):
-        return "aarch64-linux"
-    if machine in ("x86_64", "amd64"):
-        return "x86_64-linux"
-    return f"{machine}-linux"
+    mapping_by_machine = {
+        "arm64": "aarch64-linux",
+        "aarch64": "aarch64-linux",
+        "x86_64": "x86_64-linux",
+        "amd64": "x86_64-linux",
+    }
+    return mapping_by_machine.get(machine, f"{machine}-linux")
 
 
 @dataclass(frozen=True)
 class Config:
     msb_home: str
     msb_config: str
-    msb_config_explicit: bool
     publish_dir: str
     external_publish: bool
     mount_nix_store: bool
@@ -74,11 +68,7 @@ class Config:
     delegate_default_node: str
     delegate_nodes: tuple[str, ...]
     delegate_root_dir: str
-    host_commands: Mapping[str, str]
-    guest_env: Mapping[str, str]
     tools: Mapping[str, str]
-    writable_roots: tuple[str, ...]
-    declared_files: Mapping[str, str]
     home: str
     ceiling: Ceiling
     msb_env: Mapping[str, str]
@@ -100,35 +90,31 @@ class Config:
                 raise SbError("SB_CONFIG 不能为空；请提供统一配置文件路径")
             if not os.path.isfile(explicit):
                 raise SbError(f"找不到 SB_CONFIG 指定的配置文件: {explicit}")
-            return Config._from_unified(load_mapping(explicit), env, home, explicit)
+            raw = load_mapping(explicit)
+            return Config._build(raw, Ceiling.from_mapping(raw, home, "sb.yaml", defaults=True), env, home)
 
         legacy = env.get("SB_CONFIG_FILE")
         if legacy:
-            return Config._from_legacy(legacy, env, home)
+            with open(legacy, encoding="utf-8") as f:
+                raw = json.load(f)
+            return Config._build(raw, Ceiling.load(raw["policy_yaml"], home), env, home, legacy=True)
 
         default_path = os.path.join(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "sb", "config.yaml")
         raw = load_mapping(default_path) if os.path.isfile(default_path) else {}
-        return Config._from_unified(raw, env, home, default_path)
+        return Config._build(raw, Ceiling.from_mapping(raw, home, "sb.yaml", defaults=True), env, home)
 
     @staticmethod
-    def _from_unified(raw: dict[str, Any], env: Mapping[str, str], home: str, where: str) -> "Config":
-        ceiling = Ceiling.from_mapping(raw, home, where, strict=False)
+    def _build(raw: dict[str, Any], ceiling: Ceiling, env: Mapping[str, str], home: str, *, legacy: bool = False) -> "Config":
+        where = "sb.yaml"
+        mount_raw = raw.get("mount_nix_store")
+        if mount_raw is not None and not isinstance(mount_raw, bool):
+            raise SbError(f"{where} 的 mount_nix_store 必须是布尔值")
+        mount_nix_store = True if legacy else bool(mount_raw)
 
-        mise_raw = mapping(raw.get("mise"), f"{where} 的 mise")
-        delegate_raw = mapping(raw.get("delegate"), f"{where} 的 delegate")
-        guest_raw = mapping(raw.get("guest"), f"{where} 的 guest")
-
-        msb_home = expand_path(env.get("MSB_HOME") or _str(raw.get("msb_home"), os.path.join(home, "Data", "sandboxes", "msb"), f"{where} 的 msb_home"), home)
-        msb_config_env = env.get("MSB_CONFIG_PATH") or None
-        msb_config_raw = msb_config_env if msb_config_env is not None else raw.get("msb_config") or None
-        msb_config_explicit = msb_config_raw is not None
-        msb_config = expand_path(_str(msb_config_raw, "", f"{where} 的 msb_config"), home) if msb_config_explicit else os.path.join(msb_home, "microsandbox-config.json")
-
-        mount_nix_store = _bool(raw.get("mount_nix_store"), False, f"{where} 的 mount_nix_store")
-
-        publish_raw = raw.get("publish_dir") or None
-        if publish_raw is not None:
-            publish_dir = expand_path(_str(publish_raw, "", f"{where} 的 publish_dir"), home)
+        if legacy:
+            publish_dir, external_publish = raw["publish_dir"], True
+        elif raw.get("publish_dir"):
+            publish_dir = expand_path(_opt(raw, "publish_dir", "", where), home)
             external_publish = mount_nix_store
         elif mount_nix_store and os.path.isdir(os.path.join(home, ".config", "sandbox", "current")):
             publish_dir = os.path.join(home, ".config", "sandbox")
@@ -137,97 +123,61 @@ class Config:
             publish_dir = os.path.join(home, "Data", "sandboxes", "config")
             external_publish = False
 
+        msb_home_value = env.get("MSB_HOME") or _opt(raw, "msb_home", os.path.join(home, "Data", "sandboxes", "msb"), where)
+        msb_home = expand_path(msb_home_value, home)
+        msb_config_raw = raw.get("msb_config")
+        if env.get("MSB_CONFIG_PATH"):
+            msb_config = env["MSB_CONFIG_PATH"]
+        elif isinstance(msb_config_raw, str) and msb_config_raw:
+            msb_config = expand_path(msb_config_raw, home)
+        else:
+            msb_config = ""
+        msb_env = {
+            **env,
+            "MSB_HOME": msb_home,
+            "MSB_CONFIG_PATH": msb_config or os.path.join(msb_home, "microsandbox-config.json"),
+        }
+
+        guest = mapping(raw.get("guest"), f"{where} 的 guest")
+        mise = mapping(raw.get("mise"), f"{where} 的 mise")
+        delegate = mapping(raw.get("delegate"), f"{where} 的 delegate")
+        guest_config_mount = _opt(guest, "config_mount", "/run/sandbox-config", where)
         mise_host_dir = expand_path(
-            _str(mise_raw.get("host_dir"), os.path.join(home, "Data", "sandboxes", "mise", _mise_platform()), f"{where} 的 mise.host_dir"),
+            _opt(mise, "host_dir", os.path.join(home, "Data", "sandboxes", "mise", _platform()), where),
             home,
         )
-        mise_url_replacements_file = expand_path(_str(mise_raw.get("url_replacements_file"), "", f"{where} 的 mise.url_replacements_file"), home)
-        npm_rc_file = expand_path(_str(raw.get("npm_rc_file"), "", f"{where} 的 npm_rc_file"), home)
-        delegate_root_dir = expand_path(
-            _str(delegate_raw.get("root_dir"), os.path.join(home, "Code", ".delegate"), f"{where} 的 delegate.root_dir"),
-            home,
-        )
-
-        guest_config_mount = _str(guest_raw.get("config_mount"), "/run/sandbox-config", f"{where} 的 guest.config_mount")
-        guest_contexts_dir = _str(guest_raw.get("contexts_dir"), "/run/sandbox/contexts", f"{where} 的 guest.contexts_dir")
-        guest_data_dir = _str(guest_raw.get("data_dir"), "/data", f"{where} 的 guest.data_dir")
-
-        host_secret_files = {name: expand_path(path, home) for name, path in _str_map(raw.get("host_secret_files"), f"{where} 的 host_secret_files").items()}
-        declared_files = {target: expand_path(path, home) for target, path in _str_map(raw.get("declared_files"), f"{where} 的 declared_files").items()}
+        host_credentials = raw.get("host_credentials", False)
+        if not isinstance(host_credentials, bool):
+            raise SbError(f"{where} 的 host_credentials 必须是布尔值")
 
         return Config(
             msb_home=msb_home,
             msb_config=msb_config,
-            msb_config_explicit=msb_config_explicit,
             publish_dir=publish_dir,
             external_publish=external_publish,
             mount_nix_store=mount_nix_store,
-            launcher=_str(raw.get("launcher"), f"{guest_config_mount}/current/runtime/launcher.sh", f"{where} 的 launcher"),
-            guest_status=_str(raw.get("guest_status"), f"{guest_config_mount}/current/runtime/guest-status.sh", f"{where} 的 guest_status"),
-            sync_lock=expand_path(_str(raw.get("sync_lock"), os.path.join(mise_host_dir, ".sync.lock"), f"{where} 的 sync_lock"), home),
-            guest_sync=_str(raw.get("guest_sync"), f"{guest_config_mount}/current/runtime/sync-guest.sh", f"{where} 的 guest_sync"),
+            launcher=_opt(raw, "launcher", f"{guest_config_mount}/current/runtime/launcher.sh", where),
+            guest_status=_opt(raw, "guest_status", f"{guest_config_mount}/current/runtime/guest-status.sh", where),
+            sync_lock=expand_path(_opt(raw, "sync_lock", os.path.join(mise_host_dir, ".sync.lock"), where), home),
+            guest_sync=_opt(raw, "guest_sync", f"{guest_config_mount}/current/runtime/sync-guest.sh", where),
             guest_config_mount=guest_config_mount,
-            guest_contexts_dir=guest_contexts_dir,
-            guest_data_dir=guest_data_dir,
+            guest_contexts_dir=_opt(guest, "contexts_dir", "/run/sandbox/contexts", where),
+            guest_data_dir=_opt(guest, "data_dir", "/data", where),
             mise_host_dir=mise_host_dir,
-            mise_guest_mount=_str(mise_raw.get("guest_mount"), "/opt/sandbox-mise", f"{where} 的 mise.guest_mount"),
-            mise_url_replacements_file=mise_url_replacements_file,
-            npm_rc_file=npm_rc_file,
-            host_credentials=_bool(raw.get("host_credentials"), False, f"{where} 的 host_credentials"),
-            host_secret_files=host_secret_files,
+            mise_guest_mount=_opt(mise, "guest_mount", "/opt/sandbox-mise", where),
+            mise_url_replacements_file=expand_path(_opt(mise, "url_replacements_file", "", where), home),
+            npm_rc_file=expand_path(_opt(raw, "npm_rc_file", "", where), home),
+            host_credentials=host_credentials,
+            host_secret_files=_map(raw.get("host_secret_files"), where, home, True),
             snapshot_cmd=tuple(str_list(raw.get("snapshot_cmd"), f"{where} 的 snapshot_cmd")),
-            delegate_default_node=_str(delegate_raw.get("default_node"), "local", f"{where} 的 delegate.default_node"),
-            delegate_nodes=tuple(str_list(delegate_raw.get("nodes"), f"{where} 的 delegate.nodes")),
-            delegate_root_dir=delegate_root_dir,
-            host_commands=_str_map(raw.get("host_commands"), f"{where} 的 host_commands"),
-            guest_env=_str_map(raw.get("guest_env"), f"{where} 的 guest_env"),
-            tools=_str_map(raw.get("tools"), f"{where} 的 tools"),
-            writable_roots=tuple(str_list(raw.get("writable_roots"), f"{where} 的 writable_roots")),
-            declared_files=declared_files,
+            delegate_default_node=_opt(delegate, "default_node", "local", where),
+            delegate_nodes=tuple(str_list(delegate.get("nodes"), f"{where} 的 delegate.nodes")),
+            delegate_root_dir=expand_path(
+                _opt(delegate, "root_dir", "", where) or os.path.join(home, "Code", ".delegate"),
+                home,
+            ),
+            tools=_map(raw.get("tools"), where),
             home=home,
             ceiling=ceiling,
-            msb_env={**env, "MSB_HOME": msb_home, "MSB_CONFIG_PATH": msb_config},
-        )
-
-    @staticmethod
-    def _from_legacy(path: str, env: Mapping[str, str], home: str) -> "Config":
-        with open(path, encoding="utf-8") as f:
-            nix = json.load(f)
-        msb_config = env.get("MSB_CONFIG_PATH") or nix["msb_config"]
-        msb_home = env.get("MSB_HOME") or nix["msb_home"]
-        guest = nix["guest"]
-        delegate = nix.get("delegate") or {}
-        mise = nix["mise"]
-        return Config(
-            msb_home=msb_home,
-            msb_config=msb_config,
-            msb_config_explicit=True,
-            publish_dir=nix["publish_dir"],
-            external_publish=True,
-            mount_nix_store=True,
-            launcher=nix["launcher"],
-            guest_status=nix["guest_status"],
-            sync_lock=nix["sync_lock"],
-            guest_sync=nix["guest_sync"],
-            guest_config_mount=guest["config_mount"],
-            guest_contexts_dir=guest["contexts_dir"],
-            guest_data_dir=guest["data_dir"],
-            mise_host_dir=mise["host_dir"],
-            mise_guest_mount=mise["guest_mount"],
-            mise_url_replacements_file=mise.get("url_replacements_file", ""),
-            npm_rc_file=nix.get("npm_rc_file", ""),
-            host_credentials=nix["host_credentials"],
-            host_secret_files=nix["host_secret_files"],
-            snapshot_cmd=tuple(nix["snapshot_cmd"]),
-            delegate_default_node=delegate.get("default_node") or "local",
-            delegate_nodes=tuple(delegate.get("nodes", ())),
-            delegate_root_dir=delegate.get("root_dir") or os.path.join(home, "Code", ".delegate"),
-            host_commands={},
-            guest_env={},
-            tools={},
-            writable_roots=(),
-            declared_files={},
-            home=home,
-            ceiling=Ceiling.load(nix["policy_yaml"], home),
-            msb_env={**env, "MSB_HOME": msb_home, "MSB_CONFIG_PATH": msb_config},
+            msb_env=msb_env,
         )

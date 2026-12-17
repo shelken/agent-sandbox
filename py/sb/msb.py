@@ -32,9 +32,10 @@ class Msb:
         self._bin: str | None = None
 
     def _ensure_config(self) -> None:
-        if self._cfg.msb_config_explicit or os.path.isfile(self._cfg.msb_config):
+        path = self._cfg.msb_env["MSB_CONFIG_PATH"]
+        if self._cfg.msb_config or os.path.isfile(path):
             return
-        directory = os.path.dirname(self._cfg.msb_config)
+        directory = os.path.dirname(path)
         os.makedirs(directory, exist_ok=True)
         conf = {
             "version": 1,
@@ -46,7 +47,7 @@ class Msb:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(conf, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self._cfg.msb_config)
+            os.replace(tmp, path)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
