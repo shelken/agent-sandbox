@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-archive=$1
+source_ref=${1:?usage: image/inspect.sh <source-ref>}
 cd "$RUNNER_TEMP"
-skopeo copy --quiet --format oci "docker-archive:$archive" oci:guest:ci
+skopeo copy --quiet --format oci --dest-compress "$source_ref" oci:guest:ci
 skopeo inspect --config oci:guest:ci > config.json
 skopeo inspect --raw oci:guest:ci > manifest.json
 jq -e '.os == "linux" and .architecture == "arm64"' config.json
@@ -15,9 +15,10 @@ root=bundle/rootfs
 {
   echo '## Linux ARM64 Guest'
   jq -r '"Compressed layers: \([.layers[].size] | add) bytes (\(.layers | length) layers)"' manifest.json
-  echo '### Store paths by unpacked bytes'
+  echo '### Installed deb packages by size (KiB)'
   echo '```'
-  du -sb "$root"/nix/store/* | sort -nr | sed 's|bundle/rootfs/nix/store/[^-]*-||'
+  dpkg-query --admindir="$root/var/lib/dpkg" -W -f='${Installed-Size}\t${Package}\n' |
+    sort -nr
   echo '```'
   echo '### Layers (compressed bytes, digest)'
   echo '```'
@@ -28,14 +29,24 @@ root=bundle/rootfs
 # Git needs /dev/null; the unpacked image has no VM-provided devices.
 touch "$root/dev/null"
 sudo chroot "$root" /usr/bin/env -i "$(jq -r '.config.Env[] | select(startswith("PATH="))' config.json)" HOME=/root /bin/sh -ec '
-  for tool in bash git bwrap ip iptables flock jq awk grep sed find; do
+  test -d /var/run
+  mkdir /var/run/netns
+  test -d /var/run/netns
+  test -r /lib/ld-linux-aarch64.so.1
+  test -x /lib/ld-linux-aarch64.so.1
+  test -s /etc/ssl/certs/ca-certificates.crt
+  for tool in bash git bwrap ip iptables flock jq awk grep sed find curl xz unzip ssh mise; do
     command -v "$tool"
   done
+  bwrap --version
+  iptables --version
   mise --version
-  missing=$(mise ls --missing --json)
-  echo "$missing" | jq -e "type == \"object\""
+  mise ls --missing --json | jq -e "type == \"object\""
   for tool in node pi; do
-    if command -v "$tool"; then exit 1; fi
+    if command -v "$tool" >/dev/null 2>&1; then
+      echo "unexpected tool: $tool" >&2
+      exit 1
+    fi
   done
   git init -q /tmp/project
   git -C /tmp/project status
