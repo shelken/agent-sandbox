@@ -12,8 +12,7 @@ IP = r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"
 IP_PORT = re.compile(rf"^{IP}:[0-9]+$")
 IP_OR_IP_PORT = re.compile(rf"^{IP}(:[0-9]+)?$")
 
-# PR #14 合并发布 Debian trixie-slim 新镜像后同步替换该摘要
-DEFAULT_IMAGE = "ghcr.io/shelken/agent-sandbox/guest@sha256:e9d091515b0ef429f714596e6e61b7f9a26e3f890fa3725e4c8bf707f735bb22"
+DEFAULT_IMAGE = "ghcr.io/shelken/agent-sandbox/guest@sha256:72ef569509d5a386f3f906c00bdf45e9d2faac74adac4daa31ede17d5e642a7b"
 _DEFAULTS: dict[str, Any] = {
     "image": DEFAULT_IMAGE,
     "cpus": 4,
