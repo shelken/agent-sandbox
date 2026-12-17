@@ -11,11 +11,13 @@ use serde_json::{Value, json};
 
 use sb::config::Config;
 use sb::config::yaml::load_value;
-use sb::delegate::{normalize_repo, validate_git_ref_name, validate_task_id};
+use sb::delegate::{
+    AgentKind, DelegateMode, TaskStatus, normalize_repo, validate_git_ref_name, validate_task_id,
+};
 use sb::error::Result as SbResult;
 use sb::policy;
 use sb::policy::approval::{self, ApprovalState};
-use sb::runtime::{Desired, snapshot};
+use sb::runtime::snapshot;
 use sb::util::{find_in_path, parse_iso_timestamp, random_hex, real_path};
 
 const GUEST_PLAN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/guest/plan.sh");
@@ -301,7 +303,7 @@ fn plan_contract_with_real_guest_plan_sh_and_isolation_boundaries() {
     assert_eq!(plan.default_allow, vec!["host:tcp:8317"]);
 
     if let (Some(bash), Some(_jq)) = (bash4(), find_in_path("jq")) {
-        let json = policy::to_json(&plan).unwrap();
+        let json = serde_json::to_string(&plan).unwrap();
         let out = Command::new(bash)
             .args(["-c", GUEST_DUMP, "x", GUEST_PLAN, &json])
             .output()
@@ -473,33 +475,56 @@ fn snapshot_publish_permissions_whitelist_cleanup_and_embedded_runtime() {
 
 #[test]
 fn desired_fingerprint_ignores_host_dirs_but_tracks_ceiling_fields() {
-    let base = || Desired {
-        conf: json!({
-            "cpus": 4, "memory": "8G",
-            "mounts": ["__SB_MISE_HOST__:/opt/sandbox-mise:rw", "__SB_RUNTIME_HOST__:/opt/sb/runtime:ro"],
-            "network": {"policy": "public", "allow": ["public", "dns"]}
-        }),
-        volume: "sb-main-data".into(),
-        volume_size: "8G".into(),
-        mise_host_dir: "/host/mise".into(),
-        runtime_host_dir: "/host/runtime".into(),
+    let tmp = TempDir::new("desired");
+    let home = tmp.path().join("home");
+    let xdg = tmp.path().join("xdg");
+    fs::create_dir_all(&home).unwrap();
+
+    let base_yaml = "mount_roots:\n  - ~/workspace\n";
+    let load_desired = |yaml: &str| {
+        write_config(&xdg, yaml);
+        let cfg = Config::load_from_env(&base_env(&home, &xdg)).unwrap();
+        sb::runtime::desired(&cfg).unwrap()
     };
-    let baseline = base().fingerprint();
-    let mut moved = base();
-    moved.mise_host_dir = "/other/mise".into();
-    moved.runtime_host_dir = "/other/runtime".into();
+
+    let baseline_desired = load_desired(base_yaml);
+    let baseline = baseline_desired.fingerprint();
+    let moved = load_desired(
+        "mount_roots:\n  - ~/workspace\nmise:\n  host_dir: /other/mise\nmsb_home: /other/msb\n",
+    );
     assert_eq!(moved.fingerprint(), baseline);
-    let mutations: [fn(&mut Desired); 4] = [
-        |d| d.conf["cpus"] = json!(8),
-        |d| d.conf["memory"] = json!("16G"),
-        |d| d.conf["mounts"] = json!(["/extra:/extra"]),
-        |d| d.conf["network"]["allow"] = json!(["public"]),
-    ];
-    for mutate in mutations {
-        let mut changed = base();
-        mutate(&mut changed);
-        assert_ne!(changed.fingerprint(), baseline);
+
+    for yaml in [
+        "cpus: 8\nmount_roots:\n  - ~/workspace\n",
+        "memory: 16G\nmount_roots:\n  - ~/workspace\n",
+        "mount_roots:\n  - ~/other\n",
+        "mount_roots:\n  - ~/workspace\nnetwork:\n  policy: public\n  allow:\n    - public\n",
+    ] {
+        assert_ne!(load_desired(yaml).fingerprint(), baseline, "{yaml}");
     }
+
+    let cfg = Config::load_from_env(&base_env(&home, &xdg)).unwrap();
+    let desired = sb::runtime::desired(&cfg).unwrap();
+    let conf = desired.msb_conf();
+    let mounts: Vec<&str> = conf["mounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let expected_mise = format!(
+        "{}:{}:rw",
+        real_path(Path::new(&cfg.mise_host_dir)),
+        sb::config::MISE_GUEST_MOUNT
+    );
+    let expected_runtime = format!(
+        "{}:{}:ro,stat-virt=relaxed",
+        real_path(Path::new(&cfg.runtime_dir)),
+        sb::config::RUNTIME_MOUNT
+    );
+    assert!(mounts.contains(&expected_mise.as_str()));
+    assert!(mounts.contains(&expected_runtime.as_str()));
+    assert!(mounts.iter().all(|mount| !mount.contains("__SB_")));
 }
 
 #[test]
@@ -545,13 +570,32 @@ fn utility_parsers_delegate_validation_and_binary_cli_contract() {
             "https://github.com/Owner/Repo.git".to_string(),
             Some("Owner/Repo".to_string()),
         );
-        assert_eq!(normalize_repo(url, "pr").unwrap(), want, "{url}");
+        assert_eq!(
+            normalize_repo(url, DelegateMode::Pr).unwrap(),
+            want,
+            "{url}"
+        );
     }
     let gitlab = "https://gitlab.com/a/b.git";
-    assert!(normalize_repo(gitlab, "pr").is_err());
+    assert!(normalize_repo(gitlab, DelegateMode::Pr).is_err());
     assert_eq!(
-        normalize_repo(gitlab, "report").unwrap(),
+        normalize_repo(gitlab, DelegateMode::Report).unwrap(),
         (gitlab.into(), None)
+    );
+    assert_eq!(json!([AgentKind::Pi, AgentKind::Omp]), json!(["pi", "omp"]));
+    assert_eq!(
+        json!([DelegateMode::Pr, DelegateMode::Report]),
+        json!(["pr", "report"])
+    );
+    assert_eq!(
+        json!([
+            TaskStatus::Queued,
+            TaskStatus::Running,
+            TaskStatus::PrOpened,
+            TaskStatus::Completed,
+            TaskStatus::Failed
+        ]),
+        json!(["queued", "running", "pr_opened", "completed", "failed"])
     );
 
     let help = Command::new(SB_BIN).arg("--help").output().unwrap();

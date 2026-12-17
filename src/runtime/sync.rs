@@ -20,13 +20,12 @@ pub fn run_locked(cfg: &Config, msb: &Msb, to_stderr: bool) -> Result<i32> {
         }
         Err(LockError::Io(error)) => return Err(error),
     };
-    let mut args = vec![
-        "exec".to_string(),
-        VM_NAME.to_string(),
-        "--stream".to_string(),
-        "--no-stdin".to_string(),
-    ];
-    args.extend(mirror::exec_env_args(cfg)?);
-    args.extend(["--".to_string(), "bash".to_string(), GUEST_SYNC.to_string()]);
-    msb.run(&args, to_stderr)
+    let env_args = mirror::exec_env_args(cfg)?;
+    msb.run(
+        ["exec", VM_NAME, "--stream", "--no-stdin"]
+            .into_iter()
+            .chain(env_args.iter().map(String::as_str))
+            .chain(["--", "bash", GUEST_SYNC]),
+        to_stderr,
+    )
 }

@@ -2,7 +2,7 @@ pub mod ceiling;
 pub mod yaml;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -47,7 +47,6 @@ struct RawConfig {
     publish_dir: Option<Value>,
     msb_home: Option<String>,
     msb_config: Option<String>,
-    guest: Option<BTreeMap<String, Value>>,
     mise: Option<RawMise>,
     delegate: Option<RawDelegate>,
     host_credentials: Option<bool>,
@@ -108,13 +107,17 @@ fn env_or(env: &BTreeMap<String, String>, key: &str, fallback: String) -> String
         .unwrap_or(fallback)
 }
 
+fn opt_path(raw: Option<String>, home: &str) -> String {
+    expand_path(raw.as_deref().unwrap_or(""), home)
+}
+
 impl Config {
-    pub fn approval_dir(&self) -> String {
-        format!("{}/approvals", self.msb_home)
+    pub fn approval_dir(&self) -> PathBuf {
+        Path::new(&self.msb_home).join("approvals")
     }
 
-    pub fn lock_dir(&self) -> String {
-        format!("{}/locks", self.msb_home)
+    pub fn lock_dir(&self) -> PathBuf {
+        Path::new(&self.msb_home).join("locks")
     }
 
     pub fn load() -> Result<Self> {
@@ -173,7 +176,7 @@ impl Config {
         let default_msb_home = format!("{home}/Data/sandboxes/msb");
         let msb_home_value = env_or(env, "MSB_HOME", raw.msb_home.unwrap_or(default_msb_home));
         let msb_home = expand_path(&msb_home_value, home);
-        let raw_msb_config = expand_path(raw.msb_config.as_deref().unwrap_or(""), home);
+        let raw_msb_config = opt_path(raw.msb_config, home);
         let msb_config = env_or(env, "MSB_CONFIG_PATH", raw_msb_config);
 
         let mise = raw.mise.unwrap_or_default();
@@ -182,8 +185,7 @@ impl Config {
             std::env::consts::ARCH
         );
         let mise_host_dir = expand_path(mise.host_dir.as_deref().unwrap_or(&default_mise), home);
-        let mise_url_replacements_file =
-            expand_path(mise.url_replacements_file.as_deref().unwrap_or(""), home);
+        let mise_url_replacements_file = opt_path(mise.url_replacements_file, home);
         let delegate = raw.delegate.unwrap_or_default();
         let default_root = match ceiling.mount_roots.first() {
             Some(root) => format!("{root}/.delegate"),
@@ -202,7 +204,6 @@ impl Config {
             true,
         )?;
         let tools = string_map(raw.tools, &format!("{location} 的 tools"), home, false)?;
-        let _ = raw.guest;
 
         Ok(Self {
             msb_home: msb_home.clone(),
@@ -214,7 +215,7 @@ impl Config {
             mount_nix_store,
             mise_host_dir,
             mise_url_replacements_file,
-            npm_rc_file: expand_path(raw.npm_rc_file.as_deref().unwrap_or(""), home),
+            npm_rc_file: opt_path(raw.npm_rc_file, home),
             host_credentials: raw.host_credentials.unwrap_or(false),
             host_secret_files,
             snapshot_cmd,

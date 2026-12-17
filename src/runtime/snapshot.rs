@@ -212,12 +212,12 @@ fn runtime_entries() -> Result<BTreeMap<String, Entry>> {
     Ok(entries)
 }
 
-fn collect_dirs(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    out.push(root.to_path_buf());
+fn chmod_dirs(root: &Path) -> Result<()> {
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755))?;
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
-            collect_dirs(&entry.path(), out)?;
+            chmod_dirs(&entry.path())?;
         }
     }
     Ok(())
@@ -233,12 +233,7 @@ fn populate(tmp: &Path, entries: &BTreeMap<String, Entry>) -> Result<()> {
         let mode = if *executable { 0o755 } else { 0o644 };
         fs::set_permissions(&destination, fs::Permissions::from_mode(mode))?;
     }
-    let mut directories = Vec::new();
-    collect_dirs(tmp, &mut directories)?;
-    for directory in directories {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o755))?;
-    }
-    Ok(())
+    chmod_dirs(tmp)
 }
 
 fn publish_versioned(root_dir: &str, entries: &BTreeMap<String, Entry>) -> Result<String> {
@@ -272,11 +267,10 @@ fn publish_versioned(root_dir: &str, entries: &BTreeMap<String, Entry>) -> Resul
         if version_dir.is_dir() {
             let _ = fs::remove_dir_all(&tmp);
         } else if let Err(error) = fs::rename(&tmp, &version_dir) {
+            let _ = fs::remove_dir_all(&tmp);
             if !version_dir.is_dir() {
-                let _ = fs::remove_dir_all(&tmp);
                 return Err(error.into());
             }
-            let _ = fs::remove_dir_all(&tmp);
         }
 
         let link = root.join(format!(".current.new.{}.{token}", std::process::id()));
@@ -310,15 +304,20 @@ fn publish_versioned(root_dir: &str, entries: &BTreeMap<String, Entry>) -> Resul
     Ok(root_dir.to_string())
 }
 
+pub(crate) fn check_external_publish(cfg: &Config) -> Result<()> {
+    let current = Path::new(&cfg.publish_dir).join("current");
+    if !current.is_dir() {
+        return Err(SbError::msg(format!(
+            "沙箱配置尚未发布：{} 不存在，请先发布沙箱配置",
+            current.display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn ensure_published(cfg: &Config) -> Result<String> {
     if cfg.external_publish {
-        let current = Path::new(&cfg.publish_dir).join("current");
-        if !current.is_dir() {
-            return Err(SbError::msg(format!(
-                "沙箱配置尚未发布：{} 不存在，请先发布沙箱配置",
-                current.display()
-            )));
-        }
+        check_external_publish(cfg)?;
         return Ok(cfg.publish_dir.clone());
     }
     publish_versioned(&cfg.publish_dir, &config_entries(cfg)?)

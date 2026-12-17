@@ -13,14 +13,15 @@ impl Tracer {
         self.span(stage, detail, || ());
     }
     pub fn span<R>(&self, stage: &str, detail: &str, f: impl FnOnce() -> R) -> R {
+        if !self.enabled {
+            return f();
+        }
         let started = Instant::now();
         let result = f();
-        if self.enabled {
-            eprintln!(
-                "[sb:debug] {stage} {}ms ({detail})",
-                started.elapsed().as_millis()
-            );
-        }
+        eprintln!(
+            "[sb:debug] {stage} {}ms ({detail})",
+            started.elapsed().as_millis()
+        );
         result
     }
 }

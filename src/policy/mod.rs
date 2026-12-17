@@ -1,6 +1,6 @@
 pub mod approval;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -65,17 +65,22 @@ pub struct Plan {
     pub default_allow: Vec<String>,
 }
 
-fn git_line(cwd: &str, args: &[&str]) -> Option<String> {
+fn git_lines(cwd: &str, args: &[&str]) -> Option<Vec<String>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(cwd)
         .args(args)
         .output()
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line.trim().to_string())
+            .collect(),
+    )
 }
 
 fn under_any(roots: &[String], path: &str) -> bool {
@@ -97,12 +102,13 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
         .filter(|root| Path::new(root).is_dir())
         .map(|root| real_path(Path::new(root)))
         .collect();
-    let in_git = git_line(cwd, &["rev-parse", "--is-inside-work-tree"]).is_some();
-    let root = if in_git {
-        git_line(cwd, &["rev-parse", "--show-toplevel"]).unwrap_or_else(|| cwd.to_string())
-    } else {
-        cwd.to_string()
-    };
+    let git_info = git_lines(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"]);
+    let root = git_info
+        .as_ref()
+        .and_then(|lines| lines.first())
+        .filter(|line| !line.is_empty())
+        .cloned()
+        .unwrap_or_else(|| cwd.to_string());
     let project_root = real_path(Path::new(&root));
     if !under_any(&allowed_roots, &project_root) {
         bail!(
@@ -110,13 +116,12 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
             roots_text(ceiling)
         );
     }
-    let mut git_common_dir = String::new();
-    if in_git
-        && let Some(raw) =
-            git_line(cwd, &["rev-parse", "--git-common-dir"]).filter(|raw| !raw.is_empty())
-    {
-        git_common_dir = real_path(&Path::new(cwd).join(raw));
-    }
+    let git_common_dir = git_info
+        .as_ref()
+        .and_then(|lines| lines.get(1))
+        .filter(|raw| !raw.is_empty())
+        .map(|raw| real_path(&Path::new(cwd).join(raw)))
+        .unwrap_or_default();
     if !git_common_dir.is_empty()
         && !under(&project_root, &git_common_dir)
         && !under_any(&allowed_roots, &git_common_dir)
@@ -155,6 +160,15 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
     })
 }
 
+fn resolve_rel_path(raw: &str, project_root: &str, home: &str) -> String {
+    let expanded = expand_path(raw, home);
+    if expanded.starts_with('/') {
+        expanded
+    } else {
+        format!("{project_root}/{expanded}")
+    }
+}
+
 fn valid_import_target(target: &str) -> bool {
     let Some(rest) = target
         .strip_prefix("~/")
@@ -182,10 +196,7 @@ fn resolve_imports(items: Vec<RawImport>, project_root: &str, home: &str) -> Res
                 item.target
             );
         }
-        let mut src_path = expand_path(&item.src, home);
-        if !src_path.starts_with('/') {
-            src_path = format!("{project_root}/{src_path}");
-        }
+        let src_path = resolve_rel_path(&item.src, project_root, home);
         if !Path::new(&src_path).is_file() {
             bail!(".sandbox.yaml 中声明的导入文件不存在: {src_path}");
         }
@@ -203,17 +214,16 @@ fn resolve_imports(items: Vec<RawImport>, project_root: &str, home: &str) -> Res
             stage: 0,
         });
     }
-    let dirs: Vec<String> = imports
+    let dirs: BTreeMap<String, usize> = imports
         .iter()
         .map(|import| import.dir.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .enumerate()
+        .map(|(stage, dir)| (dir, stage))
         .collect();
     for import in &mut imports {
-        import.stage = dirs
-            .iter()
-            .position(|dir| *dir == import.dir)
-            .unwrap_or_default();
+        import.stage = dirs.get(&import.dir).copied().unwrap_or_default();
     }
     Ok(imports)
 }
@@ -233,10 +243,7 @@ fn resolve_paths(
             },
             RawPath::Detailed(detail) => (detail.path, detail.readonly),
         };
-        let mut path = expand_path(&raw_path, home);
-        if !path.starts_with('/') {
-            path = format!("{project_root}/{path}");
-        }
+        let path = resolve_rel_path(&raw_path, project_root, home);
         if !Path::new(&path).exists() {
             bail!(".sandbox.yaml 中声明的额外路径不存在: {path}");
         }
@@ -250,8 +257,4 @@ fn resolve_paths(
         });
     }
     Ok(grants)
-}
-
-pub fn to_json(plan: &Plan) -> Result<String> {
-    Ok(serde_json::to_string(plan)?)
 }

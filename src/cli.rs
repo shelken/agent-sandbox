@@ -12,9 +12,9 @@ use crate::error::Result;
 use crate::obs::Tracer;
 use crate::policy::approval::ApprovalState;
 use crate::policy::{self, Plan, approval};
-use crate::runtime::msb::{Msb, strs};
+use crate::runtime::msb::Msb;
 use crate::runtime::{self, CountError, mirror, sync};
-use crate::util::{exit_code, random_hex};
+use crate::util::{output_detail, random_u64};
 
 #[derive(Parser)]
 #[command(
@@ -143,17 +143,7 @@ fn host_snapshot(cfg: &Config) {
     };
     let error = match ProcessCommand::new(command).args(args).output() {
         Ok(output) if output.status.success() => None,
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            Some(if !stderr.is_empty() {
-                stderr
-            } else if !stdout.is_empty() {
-                stdout
-            } else {
-                format!("退出码 {}", exit_code(&output.status))
-            })
-        }
+        Ok(output) => Some(output_detail(&output)),
         Err(error) => Some(error.to_string()),
     };
     if let Some(error) = error {
@@ -161,38 +151,48 @@ fn host_snapshot(cfg: &Config) {
     }
 }
 
-fn exec_args(args: &[&str]) -> Vec<String> {
-    let mut output = strs(&["exec", VM_NAME, "--"]);
-    output.extend(strs(args));
-    output
-}
-
 fn stage_imports(msb: &Msb, ctx_id: &str, plan: &Plan) -> Result<()> {
     let directory = format!("{GUEST_CONTEXTS_DIR}/{ctx_id}");
     let start = format!("{directory}/starting");
-    let mut mkdir = exec_args(&[
+    let mkdir = [
+        "exec",
+        VM_NAME,
+        "--",
         "bash",
         "-c",
         "mkdir -p \"${@:2}\" && touch \"$1\"",
         "_",
-        &start,
-    ]);
-    mkdir.extend(
+        start.as_str(),
+    ]
+    .map(String::from)
+    .into_iter()
+    .chain(
         plan.imports
             .iter()
             .map(|import| format!("{directory}/imports/{}", import.stage)),
     );
-    let result = msb.must(&mkdir, false).and_then(|()| {
+    let result = msb.must(mkdir, false).and_then(|()| {
         for import in &plan.imports {
             let name = import.target.rsplit('/').next().unwrap_or(&import.target);
             let destination = format!("{VM_NAME}:{directory}/imports/{}/{name}", import.stage);
-            msb.must(&strs(&["copy", &import.src, &destination]), true)?;
+            msb.must(["copy", import.src.as_str(), destination.as_str()], true)?;
         }
         let target = format!("{directory}/imports");
-        msb.must(&exec_args(&["chmod", "-R", "u+rwX,go-rwx", &target]), false)
+        msb.must(
+            [
+                "exec",
+                VM_NAME,
+                "--",
+                "chmod",
+                "-R",
+                "u+rwX,go-rwx",
+                target.as_str(),
+            ],
+            false,
+        )
     });
     if result.is_err() {
-        let _ = msb.capture(&exec_args(&["rm", "-rf", &directory]));
+        let _ = msb.capture(["exec", VM_NAME, "--", "rm", "-rf", directory.as_str()]);
     }
     result
 }
@@ -205,14 +205,18 @@ fn doctor(cfg: &Config, msb: &Msb) -> Result<i32> {
     println!("配置: {}", cfg.config_source);
     println!("挂载根: {}", cfg.ceiling.mount_roots.join(", "));
     msb.ensure_installed()?;
-    msb.run(&strs(&["doctor"]), false)
+    msb.run(["doctor"], false)
 }
 
 fn down(cfg: &Config, msb: &Msb, rest: Vec<String>) -> Result<i32> {
     let _lock = runtime::lifecycle_lock(cfg, "停止")?;
     eprintln!("[sb] 正在停止主 VM {VM_NAME}...");
-    let args = [strs(&["stop", VM_NAME]), rest].concat();
-    msb.run(&args, false)
+    msb.run(
+        ["stop", VM_NAME]
+            .into_iter()
+            .chain(rest.iter().map(String::as_str)),
+        false,
+    )
 }
 
 fn remove(cfg: &Config, msb: &Msb, force: bool, rest: Vec<String>) -> Result<i32> {
@@ -228,20 +232,23 @@ fn remove(cfg: &Config, msb: &Msb, force: bool, rest: Vec<String>) -> Result<i32
         }
     }
     eprintln!("[sb] 正在删除主 VM {VM_NAME} (保留数据卷)...");
-    let args = [strs(&["rm", "--force", VM_NAME]), rest].concat();
-    msb.run(&args, false)
+    msb.run(
+        ["rm", "--force", VM_NAME]
+            .into_iter()
+            .chain(rest.iter().map(String::as_str)),
+        false,
+    )
 }
 
 fn plan_command(cfg: &Config, tracer: &Tracer, json: bool) -> Result<i32> {
     let plan = plan_for_cfg(cfg, tracer)?;
-    let mut value = serde_json::to_value(&plan)?;
-    value["approval"] = serde_json::to_value(approval::state(cfg, &plan.project_root)?)?;
-    let text = if json {
-        serde_json::to_string_pretty(&value)?
+    if json {
+        let mut value = serde_json::to_value(&plan)?;
+        value["approval"] = serde_json::to_value(approval::state(cfg, &plan.project_root)?)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        approval::render(cfg, &plan)?
-    };
-    println!("{text}");
+        println!("{}", approval::render(cfg, &plan)?);
+    }
     Ok(0)
 }
 
@@ -273,13 +280,19 @@ fn run_cmd(cfg: &Config, msb: &Msb, tracer: &Tracer, tty: bool, args: Vec<String
     }
     let stdin_tty = io::stdin().is_terminal();
     let stdout_tty = io::stdout().is_terminal();
-    let mut terminal = if tty || (stdin_tty && stdout_tty) {
-        strs(&["-t"])
+    let mut msb_args: Vec<String> = ["exec", VM_NAME].map(String::from).to_vec();
+    if tty || (stdin_tty && stdout_tty) {
+        msb_args.push(String::from("-t"));
+        if let Ok(colorterm) = std::env::var("COLORTERM")
+            && !colorterm.is_empty()
+        {
+            msb_args.extend([String::from("-e"), format!("COLORTERM={colorterm}")]);
+        }
     } else if stdin_tty {
-        strs(&["--stream", "--no-stdin"])
+        msb_args.extend(["--stream", "--no-stdin"].map(String::from));
     } else {
-        strs(&["--stream"])
-    };
+        msb_args.push(String::from("--stream"));
+    }
     let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
     let plan = plan_for_cfg(cfg, tracer)?;
     if approval::state(cfg, &plan.project_root)? == ApprovalState::Unapproved {
@@ -288,26 +301,14 @@ fn run_cmd(cfg: &Config, msb: &Msb, tracer: &Tracer, tty: bool, args: Vec<String
     msb.ensure_installed()?;
     host_snapshot(cfg);
     let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
-    let ctx_id = format!(
-        "ctx_{now}_{}",
-        u64::from_str_radix(&random_hex(8), 16).unwrap_or(0)
-    );
+    let ctx_id = format!("ctx_{now}_{}", random_u64());
     runtime::ensure(cfg, msb)?;
     if !plan.imports.is_empty() {
         stage_imports(msb, &ctx_id, &plan)?;
     }
-    if terminal.len() == 1
-        && terminal[0] == "-t"
-        && let Ok(colorterm) = std::env::var("COLORTERM")
-        && !colorterm.is_empty()
-    {
-        terminal.extend(strs(&["-e", &format!("COLORTERM={colorterm}")]));
-    }
-    let mut msb_args = strs(&["exec", VM_NAME]);
-    msb_args.extend(terminal);
     msb_args.extend(mirror::exec_env_args(cfg)?);
-    let payload = policy::to_json(&plan)?;
-    msb_args.extend(strs(&["--", "bash", GUEST_LAUNCHER]));
+    let payload = serde_json::to_string(&plan)?;
+    msb_args.extend(["--", "bash", GUEST_LAUNCHER].map(String::from));
     msb_args.extend([ctx_id, payload, cwd]);
     msb_args.extend(args);
     let _guard = SigintGuard::install();
@@ -346,14 +347,16 @@ pub fn run(argv: Vec<String>) -> i32 {
             Command::Trust => trust(&cfg, &tracer),
             Command::Sync => sync_command(&cfg, &msb, &tracer),
             Command::Run { tty, cmd } => run_cmd(&cfg, &msb, &tracer, tty, cmd),
-            Command::Shell { args } => {
-                let mut cmd = strs(&["bash"]);
-                cmd.extend(args);
-                run_cmd(&cfg, &msb, &tracer, true, cmd)
-            }
-            Command::Delegate { command } => delegate::cmd_delegate(&cfg, &msb, command),
+            Command::Shell { args } => run_cmd(
+                &cfg,
+                &msb,
+                &tracer,
+                true,
+                std::iter::once(String::from("bash")).chain(args).collect(),
+            ),
+            Command::Delegate { command } => delegate::cmd_delegate(&cfg, command),
             Command::Nodes(args) => nodes::cmd_nodes(&cfg, &msb, args),
-            Command::Gc(args) => nodes::cmd_gc(&cfg, &msb, args),
+            Command::Gc(args) => nodes::cmd_gc(&cfg, args),
             Command::InternalDelegate { command } => delegate::cmd_internal(&cfg, &msb, command),
             Command::InternalNode { command } => nodes::cmd_internal(&cfg, &msb, command),
         }

@@ -4,6 +4,7 @@ pub mod msb;
 pub mod snapshot;
 pub mod sync;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use crate::config::{
 };
 use crate::error::{Result, SbError};
 use crate::runtime::locks::{FileLock, LockError};
-use crate::runtime::msb::{Msb, strs};
+use crate::runtime::msb::Msb;
 use crate::util::{exit_code, random_hex, real_path, sha256_hex};
 
 const MISE_PLACEHOLDER: &str = "__SB_MISE_HOST__";
@@ -26,41 +27,68 @@ const RUNTIME_PLACEHOLDER: &str = "__SB_RUNTIME_HOST__";
 
 #[derive(Debug, Clone)]
 pub struct Desired {
-    pub conf: Value,
     pub volume: String,
     pub volume_size: String,
     pub mise_host_dir: String,
     pub runtime_host_dir: String,
+    image: String,
+    cpus: i64,
+    memory: String,
+    mount_nix_store: bool,
+    config_mount: String,
+    root_mounts: Vec<String>,
+    network: Map<String, Value>,
+    secrets: Map<String, Value>,
+    idle_timeout: Option<String>,
 }
 
 impl Desired {
+    fn conf_value(&self, mise_host: &str, runtime_host: &str) -> Value {
+        let mut mounts = vec![json!({
+            "named": self.volume,
+            "target": GUEST_DATA_DIR,
+        })];
+        if self.mount_nix_store {
+            mounts.push(Value::String(
+                "/nix/store:/nix/store:ro,stat-virt=relaxed".to_string(),
+            ));
+        }
+        mounts.push(Value::String(self.config_mount.clone()));
+        mounts.push(Value::String(format!("{mise_host}:{MISE_GUEST_MOUNT}:rw")));
+        mounts.push(Value::String(format!(
+            "{runtime_host}:{RUNTIME_MOUNT}:ro,stat-virt=relaxed"
+        )));
+        mounts.extend(
+            self.root_mounts
+                .iter()
+                .map(|root| Value::String(format!("{root}:{root}"))),
+        );
+        let mut conf = Map::new();
+        conf.insert("image".to_string(), Value::String(self.image.clone()));
+        conf.insert("cpus".to_string(), Value::from(self.cpus));
+        conf.insert("memory".to_string(), Value::String(self.memory.clone()));
+        conf.insert("mounts".to_string(), Value::Array(mounts));
+        conf.insert("network".to_string(), Value::Object(self.network.clone()));
+        if !self.secrets.is_empty() {
+            conf.insert("secrets".to_string(), Value::Object(self.secrets.clone()));
+        }
+        if let Some(idle_timeout) = &self.idle_timeout {
+            conf.insert(
+                "idle_timeout".to_string(),
+                Value::String(idle_timeout.clone()),
+            );
+        }
+        Value::Object(conf)
+    }
+
     pub fn fingerprint(&self) -> String {
-        let canonical = serde_json::to_string(&self.conf).unwrap_or_default();
+        let conf = self.conf_value(MISE_PLACEHOLDER, RUNTIME_PLACEHOLDER);
+        let canonical = serde_json::to_string(&conf).unwrap_or_default();
         sha256_hex(format!("{canonical}\n").as_bytes())
     }
 
     pub fn msb_conf(&self) -> Value {
-        let mounts = match self.conf.get("mounts").and_then(Value::as_array) {
-            Some(items) => items
-                .iter()
-                .map(|mount| match mount {
-                    Value::String(text) => Value::String(
-                        text.replace(MISE_PLACEHOLDER, &self.mise_host_dir)
-                            .replace(RUNTIME_PLACEHOLDER, &self.runtime_host_dir),
-                    ),
-                    other => other.clone(),
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        match &self.conf {
-            Value::Object(map) => {
-                let mut conf = map.clone();
-                conf.insert("mounts".to_string(), Value::Array(mounts));
-                Value::Object(conf)
-            }
-            other => other.clone(),
-        }
+        self.conf_value(&self.mise_host_dir, &self.runtime_host_dir)
     }
 }
 
@@ -70,18 +98,13 @@ pub enum CountError {
 }
 
 pub fn lifecycle_lock(cfg: &Config, action: &str) -> Result<FileLock> {
-    let path = Path::new(&cfg.lock_dir()).join("sb-main.lock");
+    let path = cfg.lock_dir().join("sb-main.lock");
     match FileLock::acquire(&path, Duration::from_secs(300)) {
         Ok(lock) => Ok(lock),
-        Err(LockError::Timeout) => {
-            eprintln!(
-                "[-] 错误: 获取生命周期锁超时 (300s): {}，本次操作放弃",
-                path.display()
-            );
-            Err(SbError::msg(format!(
-                "主 VM {VM_NAME} 生命周期锁被其他进程长期持有，放弃本次{action}"
-            )))
-        }
+        Err(LockError::Timeout) => Err(SbError::msg(format!(
+            "获取生命周期锁超时 (300s): {}，主 VM {VM_NAME} 生命周期锁被其他进程长期持有，放弃本次{action}",
+            path.display()
+        ))),
         Err(LockError::Io(error)) => Err(error),
     }
 }
@@ -123,85 +146,45 @@ pub fn desired(cfg: &Config) -> Result<Desired> {
         .map(|root| real_path(Path::new(root)))
         .collect();
     if cfg.external_publish {
-        let current = Path::new(&cfg.publish_dir).join("current");
-        if !current.is_dir() {
-            return Err(SbError::msg(format!(
-                "沙箱配置尚未发布：{} 不存在，请先发布沙箱配置",
-                current.display()
-            )));
-        }
+        snapshot::check_external_publish(cfg)?;
         ensure_mise_dir(cfg, false)?;
     }
-    let mut mounts = vec![json!({
-        "named": ceiling.volume_name,
-        "target": GUEST_DATA_DIR,
-    })];
-    if cfg.mount_nix_store {
-        mounts.push(Value::String(
-            "/nix/store:/nix/store:ro,stat-virt=relaxed".to_string(),
-        ));
-    }
-    mounts.push(Value::String(format!(
+    let config_mount = format!(
         "{}:{}:ro,stat-virt=relaxed",
         real_path(Path::new(&cfg.publish_dir)),
         GUEST_CONFIG_MOUNT
-    )));
-    mounts.push(Value::String(format!(
-        "{MISE_PLACEHOLDER}:{MISE_GUEST_MOUNT}:rw"
-    )));
-    mounts.push(Value::String(format!(
-        "{RUNTIME_PLACEHOLDER}:{RUNTIME_MOUNT}:ro,stat-virt=relaxed"
-    )));
-    mounts.extend(
-        roots
-            .iter()
-            .map(|root| Value::String(format!("{root}:{root}"))),
     );
-    let mut conf = Map::new();
-    conf.insert("image".to_string(), Value::String(ceiling.image.clone()));
-    conf.insert("cpus".to_string(), Value::from(ceiling.cpus));
-    conf.insert("memory".to_string(), Value::String(ceiling.memory.clone()));
-    conf.insert("mounts".to_string(), Value::Array(mounts));
-    conf.insert(
-        "network".to_string(),
-        Value::Object(ceiling.network.clone()),
-    );
-    if !ceiling.secrets.is_empty() {
-        conf.insert(
-            "secrets".to_string(),
-            Value::Object(ceiling.secrets.clone()),
-        );
-    }
-    if let Some(idle_timeout) = &ceiling.idle_timeout
-        && !idle_timeout.is_empty()
-    {
-        conf.insert(
-            "idle_timeout".to_string(),
-            Value::String(idle_timeout.clone()),
-        );
-    }
     Ok(Desired {
-        conf: Value::Object(conf),
         volume: ceiling.volume_name.clone(),
         volume_size: ceiling.volume_size.clone(),
         mise_host_dir: real_path(Path::new(&cfg.mise_host_dir)),
         runtime_host_dir: real_path(Path::new(&cfg.runtime_dir)),
+        image: ceiling.image.clone(),
+        cpus: ceiling.cpus,
+        memory: ceiling.memory.clone(),
+        mount_nix_store: cfg.mount_nix_store,
+        config_mount,
+        root_mounts: roots,
+        network: ceiling.network.clone(),
+        secrets: ceiling.secrets.clone(),
+        idle_timeout: ceiling
+            .idle_timeout
+            .clone()
+            .filter(|value| !value.is_empty()),
     })
 }
 
-pub fn count_contexts(msb: &Msb) -> std::result::Result<i64, CountError> {
-    if msb.status(VM_NAME).map_err(CountError::Other)? != "Running" {
-        return Ok(0);
-    }
-    let args = strs(&[
-        "exec",
-        VM_NAME,
-        "--",
-        "bash",
-        GUEST_LAUNCHER,
-        "--check-busy",
-    ]);
-    let output = msb.capture(&args).map_err(CountError::Other)?;
+fn count_running_contexts(msb: &Msb) -> std::result::Result<i64, CountError> {
+    let output = msb
+        .capture([
+            "exec",
+            VM_NAME,
+            "--",
+            "bash",
+            GUEST_LAUNCHER,
+            "--check-busy",
+        ])
+        .map_err(CountError::Other)?;
     let suffix = stderr_suffix(&output.stderr);
     if !output.status.success() {
         return Err(CountError::Busy(format!(
@@ -221,6 +204,13 @@ pub fn count_contexts(msb: &Msb) -> std::result::Result<i64, CountError> {
         .map_err(|_| CountError::Busy(invalid_output()))
 }
 
+pub fn count_contexts(msb: &Msb) -> std::result::Result<i64, CountError> {
+    if msb.status(VM_NAME).map_err(CountError::Other)? != "Running" {
+        return Ok(0);
+    }
+    count_running_contexts(msb)
+}
+
 fn stderr_suffix(stderr: &[u8]) -> String {
     let text: String = String::from_utf8_lossy(stderr)
         .chars()
@@ -235,8 +225,7 @@ fn stderr_suffix(stderr: &[u8]) -> String {
 }
 
 pub fn missing_tools(msb: &Msb) -> Result<Vec<String>> {
-    let args = strs(&["exec", VM_NAME, "--", "bash", GUEST_STATUS]);
-    let output = msb.capture(&args)?;
+    let output = msb.capture(["exec", VM_NAME, "--", "bash", GUEST_STATUS])?;
     if !output.status.success() {
         bail!(
             "查询 {VM_NAME} 缺失工具失败 (rc={})",
@@ -253,14 +242,18 @@ pub fn ensure(cfg: &Config, msb: &Msb) -> Result<()> {
 }
 
 pub fn ensure_running(cfg: &Config, msb: &Msb) -> Result<()> {
-    if msb.inspect(VM_NAME)?.is_none() {
-        eprintln!("[sb] VM {VM_NAME} 尚未创建，正在自动启动...");
-        ensure(cfg, msb)?;
-    } else if msb.status(VM_NAME)? != "Running" {
-        eprintln!("[sb] VM {VM_NAME} 处于停止状态，正在启动...");
-        let _lock = lifecycle_lock(cfg, "启动")?;
-        msb.must(&strs(&["start", VM_NAME]), false)?;
-        msb.wait_running(VM_NAME)?;
+    match msb.inspect(VM_NAME)? {
+        None => {
+            eprintln!("[sb] VM {VM_NAME} 尚未创建，正在自动启动...");
+            ensure(cfg, msb)?;
+        }
+        Some(state) if state.status != "Running" => {
+            eprintln!("[sb] VM {VM_NAME} 处于停止状态，正在启动...");
+            let _lock = lifecycle_lock(cfg, "启动")?;
+            msb.must(["start", VM_NAME], false)?;
+            msb.wait_running(VM_NAME)?;
+        }
+        Some(_) => {}
     }
     Ok(())
 }
@@ -270,22 +263,25 @@ fn ensure_locked(cfg: &Config, msb: &Msb) -> Result<()> {
     let want = desired(cfg)?;
     let fingerprint = want.fingerprint();
 
-    let inspect = strs(&["volume", "inspect", &want.volume]);
-    if !msb.capture(&inspect)?.status.success() {
+    if !msb
+        .capture(["volume", "inspect", want.volume.as_str()])?
+        .status
+        .success()
+    {
         eprintln!(
             "[sb] 数据卷 {} 不存在，正在创建 (ext4 disk, 大小: {})...",
             want.volume, want.volume_size
         );
-        let create_volume = strs(&[
+        let create_volume = [
             "volume",
             "create",
-            &want.volume,
+            want.volume.as_str(),
             "--kind",
             "disk",
             "--size",
-            &want.volume_size,
-        ]);
-        msb.must(&create_volume, true)?;
+            want.volume_size.as_str(),
+        ];
+        msb.must(create_volume, true)?;
     }
 
     let temp_name = format!("sb-{VM_NAME}-{}-{}.json", std::process::id(), random_hex(4));
@@ -303,17 +299,22 @@ fn reuse(
     fingerprint: &str,
     conf_path: &Path,
 ) -> Result<()> {
-    let conf = conf_path.to_string_lossy().into_owned();
     let label = format!("ceiling_fingerprint={fingerprint}");
-    let create = strs(&[
-        "create", "--name", VM_NAME, "--conf", &conf, "--label", &label,
-    ]);
+    let create: [&OsStr; 7] = [
+        OsStr::new("create"),
+        OsStr::new("--name"),
+        OsStr::new(VM_NAME),
+        OsStr::new("--conf"),
+        conf_path.as_os_str(),
+        OsStr::new("--label"),
+        OsStr::new(&label),
+    ];
     let Some(state) = msb.inspect(VM_NAME)? else {
         eprintln!(
             "[sb] 正在创建主 VM: {VM_NAME} (上限指纹: {})...",
             &fingerprint[..12]
         );
-        msb.must(&create, true)?;
+        msb.must(create, true)?;
         msb.wait_running(VM_NAME)?;
         eprintln!("[sb] 主 VM {VM_NAME} 创建并启动成功");
         eprintln!("[sb] 首次创建自动执行 sb sync 补齐工具...");
@@ -328,20 +329,24 @@ fn reuse(
             eprintln!("[sb] 主 VM {VM_NAME} 正在运行且能力上限一致，复用现有 VM");
         } else {
             eprintln!("[sb] 主 VM {VM_NAME} 已存在但处于停止状态，正在启动...");
-            msb.must(&strs(&["start", VM_NAME]), true)?;
+            msb.must(["start", VM_NAME], true)?;
             msb.wait_running(VM_NAME)?;
             eprintln!("[sb] 主 VM {VM_NAME} 启动成功");
         }
         return Ok(());
     }
-    let busy = match count_contexts(msb) {
-        Ok(count) => count,
-        Err(CountError::Busy(error)) => {
-            return Err(SbError::msg(format!(
-                "无法确认主 VM {VM_NAME} 是否有上下文在运行，本次不重建。原因: {error}；若刚从旧版升级，先执行 sb down 停止旧 VM 后重试"
-            )));
+    let busy = if state.status == "Running" {
+        match count_running_contexts(msb) {
+            Ok(count) => count,
+            Err(CountError::Busy(error)) => {
+                return Err(SbError::msg(format!(
+                    "无法确认主 VM {VM_NAME} 是否有上下文在运行，本次不重建。原因: {error}；若刚从旧版升级，先执行 sb down 停止旧 VM 后重试"
+                )));
+            }
+            Err(CountError::Other(error)) => return Err(error),
         }
-        Err(CountError::Other(error)) => return Err(error),
+    } else {
+        0
     };
     if busy > 0 {
         return Err(SbError::msg(format!(
@@ -352,9 +357,9 @@ fn reuse(
         "[sb] 检测到能力上限变化且主 VM {VM_NAME} 空闲，正在重建 (保留数据盘 {})...",
         want.volume
     );
-    msb.capture(&strs(&["stop", VM_NAME]))?;
-    msb.capture(&strs(&["rm", "--force", VM_NAME]))?;
-    msb.must(&create, true)?;
+    msb.capture(["stop", VM_NAME])?;
+    msb.capture(["rm", "--force", VM_NAME])?;
+    msb.must(create, true)?;
     msb.wait_running(VM_NAME)?;
     eprintln!("[sb] 主 VM {VM_NAME} 重建完成并已启动");
     Ok(())
@@ -419,18 +424,20 @@ pub fn status_data(cfg: &Config, msb: &Msb) -> Result<StatusData> {
         data.cpus = value_display(state.resource_cpus());
         data.memory = memory_label(state.resource_memory_mib());
         data.vm_fingerprint = state.ceiling_fingerprint().unwrap_or("-").to_string();
-        match count_contexts(msb) {
-            Ok(count) => {
-                data.busy_contexts = Some(count);
-                if count > 0 {
-                    data.busy_label = format!("busy ({count})");
+        if state.status == "Running" {
+            match count_running_contexts(msb) {
+                Ok(count) => {
+                    data.busy_contexts = Some(count);
+                    if count > 0 {
+                        data.busy_label = format!("busy ({count})");
+                    }
                 }
+                Err(CountError::Busy(error)) => {
+                    data.busy_contexts = None;
+                    data.busy_label = format!("unknown ({error})");
+                }
+                Err(CountError::Other(error)) => return Err(error),
             }
-            Err(CountError::Busy(error)) => {
-                data.busy_contexts = None;
-                data.busy_label = format!("unknown ({error})");
-            }
-            Err(CountError::Other(error)) => return Err(error),
         }
     }
 

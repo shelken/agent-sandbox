@@ -1,10 +1,11 @@
 use std::ffi::CStr;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -15,22 +16,55 @@ pub fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
+fn fill_random(buffer: &mut [u8]) {
+    let filled = fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(buffer))
+        .is_ok();
+    if filled {
+        return;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or_default();
+    for (index, byte) in buffer.iter_mut().enumerate() {
+        *byte = (nanos >> ((index % 8) * 8)) as u8
+            ^ (std::process::id() as u8).wrapping_add(index as u8);
+    }
+}
+
+pub fn random_u64() -> u64 {
+    let mut buffer = [0u8; 8];
+    fill_random(&mut buffer);
+    u64::from_ne_bytes(buffer)
+}
+
 pub fn random_hex(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
-    let filled = fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut buffer))
-        .is_ok();
-    if !filled {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos() as u64)
-            .unwrap_or_default();
-        for (index, byte) in buffer.iter_mut().enumerate() {
-            *byte = (nanos >> ((index % 8) * 8)) as u8
-                ^ (std::process::id() as u8).wrapping_add(index as u8);
-        }
+    fill_random(&mut buffer);
+    let mut out = String::with_capacity(bytes * 2);
+    for byte in buffer {
+        write!(out, "{byte:02x}").expect("写入 String 不会失败");
     }
-    buffer.iter().map(|byte| format!("{byte:02x}")).collect()
+    out
+}
+
+pub fn output_detail(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if !stderr.is_empty() {
+        return stderr.to_string();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout.trim();
+    if !stdout.is_empty() {
+        return stdout.to_string();
+    }
+    format!("退出码 {}", exit_code(&output.status))
+}
+
+pub fn non_empty_or_dash(text: &str) -> &str {
+    if text.is_empty() { "-" } else { text }
 }
 
 fn utc_format(pattern: &CStr) -> String {
@@ -73,12 +107,13 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| is_executable(candidate))
 }
 
-pub fn resolve_executable(name: &str, extra: &[String]) -> Option<PathBuf> {
+pub fn resolve_executable<P: AsRef<Path>>(name: &str, extra: &[P]) -> Option<PathBuf> {
     find_in_path(name).or_else(|| {
         extra
             .iter()
-            .filter(|directory| !directory.is_empty())
-            .map(|directory| Path::new(directory).join(name))
+            .map(AsRef::as_ref)
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .map(|directory| directory.join(name))
             .find(|candidate| is_executable(candidate))
     })
 }

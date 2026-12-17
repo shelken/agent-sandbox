@@ -4,6 +4,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::config::Config;
+use crate::config::ceiling::under;
 use crate::config::yaml::canonical_json;
 use crate::error::Result;
 use crate::policy::Plan;
@@ -27,7 +28,7 @@ pub fn state(cfg: &Config, project_root: &str) -> Result<ApprovalState> {
         return Ok(ApprovalState::None);
     }
     let hash = content_hash(&path)?;
-    let approved = Path::new(&cfg.approval_dir()).join(hash).is_file();
+    let approved = cfg.approval_dir().join(hash).is_file();
     Ok(if approved {
         ApprovalState::Approved
     } else {
@@ -38,7 +39,7 @@ pub fn state(cfg: &Config, project_root: &str) -> Result<ApprovalState> {
 pub fn approve(cfg: &Config, project_root: &str) -> Result<String> {
     let hash = content_hash(&Path::new(project_root).join(".sandbox.yaml"))?;
     fs::create_dir_all(cfg.approval_dir())?;
-    fs::File::create(Path::new(&cfg.approval_dir()).join(&hash))?;
+    fs::File::create(cfg.approval_dir().join(&hash))?;
     Ok(hash)
 }
 
@@ -62,10 +63,7 @@ fn section(lines: &mut Vec<String>, title: &str, rows: Vec<String>) {
 pub fn render(cfg: &Config, plan: &Plan) -> Result<String> {
     let project_root = &plan.project_root;
     let mut lines = vec![format!("项目根: {project_root}")];
-    if !plan.git_common_dir.is_empty()
-        && plan.git_common_dir != *project_root
-        && !plan.git_common_dir.starts_with(&format!("{project_root}/"))
-    {
+    if !plan.git_common_dir.is_empty() && !under(project_root, &plan.git_common_dir) {
         lines.push(format!("git common dir: {}", plan.git_common_dir));
     }
     let paths = plan

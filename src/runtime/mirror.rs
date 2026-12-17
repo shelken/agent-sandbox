@@ -16,18 +16,20 @@ struct MiseSettings {
     url_replacements: Option<Value>,
 }
 
-fn mise_env_args(path: &str) -> Result<Vec<String>> {
+fn read_optional(path: &str, label: &str) -> Result<Option<String>> {
     if path.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(SbError::msg(format!(
-                "读不到 mise 下载改写规则（{path}）：{error}"
-            )));
-        }
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(SbError::msg(format!("读不到{label}（{path}）：{error}"))),
+    }
+}
+
+fn mise_env_args(path: &str) -> Result<Vec<String>> {
+    let Some(text) = read_optional(path, "mise 下载改写规则")? else {
+        return Ok(Vec::new());
     };
     let mirror: MiseMirror = toml::from_str(&text)
         .map_err(|error| SbError::msg(format!("读不到 mise 下载改写规则（{path}）：{error}")))?;
@@ -47,43 +49,30 @@ fn mise_env_args(path: &str) -> Result<Vec<String>> {
 }
 
 fn strip_quotes(value: &str) -> &str {
-    if value.len() >= 2 {
-        let bytes = value.as_bytes();
-        if bytes[0] == bytes[value.len() - 1] && matches!(bytes[0], b'"' | b'\'') {
-            return &value[1..value.len() - 1];
+    for quote in ['"', '\''] {
+        if let Some(inner) = value
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
         }
     }
     value
 }
 
 fn npm_env_args(path: &str) -> Result<Vec<String>> {
-    if path.is_empty() {
+    let Some(text) = read_optional(path, "npm 镜像配置")? else {
         return Ok(Vec::new());
-    }
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(SbError::msg(format!(
-                "读不到 npm 镜像配置（{path}）：{error}"
-            )));
-        }
     };
-    let mut registry = String::new();
-    for line in text.lines() {
-        let stripped = line.trim();
-        if stripped.is_empty() || stripped.starts_with('#') || stripped.starts_with(';') {
-            continue;
-        }
-        if let Some((key, value)) = stripped.split_once('=')
-            && key.trim() == "registry"
-        {
-            let parsed = strip_quotes(value.trim());
-            if !parsed.is_empty() {
-                registry = parsed.to_string();
-            }
-        }
-    }
+    let registry = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with(';'))
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| key.trim() == "registry")
+        .map(|(_, value)| strip_quotes(value.trim()))
+        .rfind(|value| !value.is_empty())
+        .unwrap_or("");
     if registry.is_empty() {
         return Ok(Vec::new());
     }

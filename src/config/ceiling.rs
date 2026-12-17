@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -78,20 +78,11 @@ pub fn under(root: &str, path: &str) -> bool {
 }
 
 pub fn valid_ip_port(target: &str) -> bool {
-    target
-        .split_once(':')
-        .is_some_and(|(ip, port)| ip.parse::<Ipv4Addr>().is_ok() && valid_port(port))
+    target.parse::<SocketAddrV4>().is_ok()
 }
 
 pub fn valid_ip_or_port(target: &str) -> bool {
-    match target.split_once(':') {
-        Some((ip, port)) => ip.parse::<Ipv4Addr>().is_ok() && valid_port(port),
-        None => target.parse::<Ipv4Addr>().is_ok(),
-    }
-}
-
-fn valid_port(port: &str) -> bool {
-    !port.is_empty() && port.parse::<u16>().is_ok()
+    target.parse::<Ipv4Addr>().is_ok() || valid_ip_port(target)
 }
 
 pub(crate) fn ensure_non_empty(items: &[String], label: &str) -> Result<()> {
@@ -109,39 +100,46 @@ impl Ceiling {
             .unwrap_or_else(|| vec!["~/workspace".to_string()]);
         ensure_non_empty(&roots, &format!("{location} 的 mount_roots"))?;
         let mount_roots = roots.iter().map(|root| expand_path(root, home)).collect();
-        let mut network = Map::new();
-        let mut default_grants = Vec::new();
-        let mut allow = Vec::new();
-        match raw.network {
+        let (network, allow, default_grants) = match raw.network {
             Some(raw_network) => {
+                let mut network = Map::new();
                 if let Some(policy) = raw_network.policy {
                     network.insert("policy".to_string(), Value::String(policy));
                 }
-                if let Some(items) = raw_network.allow {
-                    ensure_non_empty(&items, &format!("{location} 的 network.allow"))?;
-                    allow = items;
-                    network.insert("allow".to_string(), json!(allow));
-                }
-                if let Some(grants) = raw_network.default_grant {
-                    for grant in &grants {
-                        if !valid_ip_port(grant) {
-                            bail!("{location} network.default_grant 只接受 IP:端口: {grant}");
-                        }
+                let allow = match raw_network.allow {
+                    Some(items) => {
+                        ensure_non_empty(&items, &format!("{location} 的 network.allow"))?;
+                        network.insert("allow".to_string(), json!(&items));
+                        items
                     }
-                    default_grants = grants;
-                }
+                    None => Vec::new(),
+                };
+                let default_grants = match raw_network.default_grant {
+                    Some(grants) => {
+                        for grant in &grants {
+                            if !valid_ip_port(grant) {
+                                bail!("{location} network.default_grant 只接受 IP:端口: {grant}");
+                            }
+                        }
+                        grants
+                    }
+                    None => Vec::new(),
+                };
                 network.extend(raw_network.extra);
+                (network, allow, default_grants)
             }
             None => {
-                allow = vec![
+                let allow = vec![
                     "public".to_string(),
                     "dns".to_string(),
                     "private".to_string(),
                 ];
+                let mut network = Map::new();
                 network.insert("policy".to_string(), json!("public"));
-                network.insert("allow".to_string(), json!(allow));
+                network.insert("allow".to_string(), json!(&allow));
+                (network, allow, Vec::new())
             }
-        }
+        };
         let default_allow = allow
             .iter()
             .filter(|item| item.starts_with("host:tcp:"))

@@ -7,18 +7,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::bail;
 use crate::config::Config;
 use crate::error::Result;
 use crate::runtime::locks::{FileLock, LockError};
 use crate::runtime::msb::Msb;
 use crate::runtime::{self, StatusData};
-use crate::util::real_path;
+use crate::util::{non_empty_or_dash, output_detail, parse_iso_timestamp, real_path};
 
-use super::{
-    TaskMeta, detail_or_code, format_table, is_local_node, local_short_hostname, lock_path,
-    parse_iso_timestamp, parse_nonneg_f64, read_json, repo_cache_path, run_remote_sb, tasks_root,
-    validate_task_id,
+use super::model::{TaskMeta, iter_local_tasks, lock_path, repo_cache_path, tasks_root};
+use super::parse_nonneg_f64;
+use super::remote::{
+    fetch_remote_json, format_table, is_local_node, local_short_hostname, run_remote_sb,
 };
 
 #[derive(Args)]
@@ -31,10 +30,7 @@ pub struct NodesArgs {
 }
 
 #[derive(Args)]
-pub struct GcArgs {
-    #[arg(long, help = "目标节点（默认配置的 defaultNode，传 local 清理本机）")]
-    node: Option<String>,
-
+pub struct GcOptions {
     #[arg(
         long,
         default_value_t = 7.0,
@@ -48,6 +44,15 @@ pub struct GcArgs {
 
     #[arg(long, help = "只统计将释放的空间，不实际删除")]
     dry_run: bool,
+}
+
+#[derive(Args)]
+pub struct GcArgs {
+    #[arg(long, help = "目标节点（默认配置的 defaultNode，传 local 清理本机）")]
+    node: Option<String>,
+
+    #[command(flatten)]
+    gc: GcOptions,
 
     #[arg(long, help = "以 JSON 输出结果")]
     json: bool,
@@ -56,16 +61,7 @@ pub struct GcArgs {
 #[derive(Subcommand)]
 pub enum InternalNodeCommand {
     Status,
-    Gc {
-        #[arg(long, default_value_t = 7.0, value_parser = parse_nonneg_f64)]
-        days: f64,
-
-        #[arg(long)]
-        all_repos: bool,
-
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Gc(GcOptions),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +111,10 @@ impl NodeStatus {
     }
 }
 
+fn whole_days(days: f64) -> Option<i64> {
+    (days.fract() == 0.0 && days.abs() <= i64::MAX as f64).then_some(days as i64)
+}
+
 fn serialize_days<SerializerType>(
     days: &f64,
     serializer: SerializerType,
@@ -122,10 +122,9 @@ fn serialize_days<SerializerType>(
 where
     SerializerType: Serializer,
 {
-    if days.fract() == 0.0 && days.abs() <= i64::MAX as f64 {
-        serializer.serialize_i64(*days as i64)
-    } else {
-        serializer.serialize_f64(*days)
+    match whole_days(*days) {
+        Some(value) => serializer.serialize_i64(value),
+        None => serializer.serialize_f64(*days),
     }
 }
 
@@ -179,18 +178,9 @@ fn format_bytes(num_bytes: i64) -> String {
 }
 
 fn format_days(days: f64) -> String {
-    if days.fract() == 0.0 && days.abs() <= i64::MAX as f64 {
-        (days as i64).to_string()
-    } else {
-        days.to_string()
-    }
-}
-
-fn text_or_dash(text: &str) -> String {
-    if text.is_empty() {
-        "-".to_string()
-    } else {
-        text.to_string()
+    match whole_days(days) {
+        Some(value) => value.to_string(),
+        None => days.to_string(),
     }
 }
 
@@ -208,28 +198,18 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
         tasks_failed: 0,
         worktrees: 0,
     };
-    if let Ok(entries) = fs::read_dir(&task_root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if validate_task_id(&name).is_err() {
-                continue;
-            }
-            delegate.tasks_total += 1;
-            if path.join("work").is_dir() {
-                delegate.worktrees += 1;
-            }
-            let Ok(meta) = read_json::<TaskMeta>(&path.join("meta.json")) else {
-                continue;
-            };
-            match meta.status.as_str() {
-                "queued" | "running" => delegate.tasks_running += 1,
-                "failed" => delegate.tasks_failed += 1,
-                _ => {}
-            }
+    for entry in iter_local_tasks(cfg) {
+        delegate.tasks_total += 1;
+        if entry.dir.join("work").is_dir() {
+            delegate.worktrees += 1;
+        }
+        let Some(meta) = entry.meta else {
+            continue;
+        };
+        if meta.status.is_active() {
+            delegate.tasks_running += 1;
+        } else if meta.status == super::TaskStatus::Failed {
+            delegate.tasks_failed += 1;
         }
     }
 
@@ -252,13 +232,12 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
 }
 
 fn query_remote_node(node: &str) -> NodeStatus {
-    let args = vec!["_node".to_string(), "status".to_string()];
-    let output = match run_remote_sb(node, &args, None, &["-o", "ConnectTimeout=5"]) {
+    let output = match run_remote_sb(node, ["_node", "status"], None, &["-o", "ConnectTimeout=5"]) {
         Ok(output) => output,
         Err(error) => return NodeStatus::unreachable(node, error.to_string()),
     };
     if !output.status.success() {
-        return NodeStatus::unreachable(node, detail_or_code(&output));
+        return NodeStatus::unreachable(node, output_detail(&output));
     }
     match serde_json::from_slice::<NodeStatus>(&output.stdout) {
         Ok(mut status) => {
@@ -344,90 +323,76 @@ pub fn gc_local(
         .map(|duration| duration.as_secs_f64())
         .unwrap_or(0.0);
     let max_age_seconds = days * 86_400.0;
-    let task_root = tasks_root(cfg);
     let repos_root = Path::new(&cfg.delegate_root_dir).join("repos");
     let mut removed_tasks: Vec<String> = Vec::new();
     let mut removed_repos: Vec<String> = Vec::new();
     let mut reclaimed_bytes: i64 = 0;
     let mut referenced_repos: HashSet<String> = HashSet::new();
 
-    if task_root.is_dir() {
-        let mut entries: Vec<_> = fs::read_dir(&task_root)?.flatten().collect();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !metadata.is_dir() {
-                continue;
-            }
-            let task_id = entry.file_name().to_string_lossy().into_owned();
-            if validate_task_id(&task_id).is_err() {
-                continue;
-            }
-            let meta = read_json::<TaskMeta>(&path.join("meta.json")).ok();
-            let status = meta.as_ref().map(|meta| meta.status.as_str()).unwrap_or("");
-            let bare_path = meta.as_ref().and_then(|meta| task_repo_path(cfg, meta));
+    for entry in iter_local_tasks(cfg) {
+        let path = entry.dir;
+        let task_id = entry.id;
+        let meta = entry.meta;
+        let bare_path = meta.as_ref().and_then(|meta| task_repo_path(cfg, meta));
 
-            if matches!(status, "queued" | "running") {
-                if let Some(bare) = &bare_path {
-                    referenced_repos.insert(real_path(bare));
-                }
-                continue;
+        if meta.as_ref().is_some_and(|meta| meta.status.is_active()) {
+            if let Some(bare) = &bare_path {
+                referenced_repos.insert(real_path(bare));
             }
-
-            let timestamp = task_timestamp(&path, meta.as_ref(), now);
-            let mut eligible = days == 0.0 || (now - timestamp) > max_age_seconds;
-            let meta_missing = meta.is_none();
-            if meta_missing && (now - timestamp) < 60.0 {
-                eligible = false;
-            }
-            if !eligible {
-                if let Some(bare) = &bare_path {
-                    referenced_repos.insert(real_path(bare));
-                }
-                continue;
-            }
-
-            let task_bytes = dir_size_bytes(&path);
-            if !dry_run {
-                let work_dir = path.join("work");
-                if work_dir.is_dir()
-                    && let Some(bare) = &bare_path
-                    && bare.is_dir()
-                {
-                    match FileLock::acquire(&lock_path(bare), Duration::from_secs(30)) {
-                        Ok(_lock) => {
-                            let bare_text = bare.to_string_lossy().into_owned();
-                            let work_text = work_dir.to_string_lossy().into_owned();
-                            Command::new("git")
-                                .args([
-                                    "-C", &bare_text, "worktree", "remove", "--force", &work_text,
-                                ])
-                                .output()?;
-                            if let Some(branch) = meta
-                                .as_ref()
-                                .map(|meta| meta.branch.as_str())
-                                .filter(|branch| !branch.is_empty())
-                            {
-                                Command::new("git")
-                                    .args(["-C", &bare_text, "branch", "-D", branch])
-                                    .output()?;
-                            }
-                        }
-                        Err(LockError::Timeout) => {
-                            referenced_repos.insert(real_path(bare));
-                            continue;
-                        }
-                        Err(LockError::Io(error)) => return Err(error),
-                    }
-                }
-                fs::remove_dir_all(&path)?;
-            }
-            reclaimed_bytes += task_bytes;
-            removed_tasks.push(task_id);
+            continue;
         }
+
+        let timestamp = task_timestamp(&path, meta.as_ref(), now);
+        let mut eligible = days == 0.0 || (now - timestamp) > max_age_seconds;
+        let meta_missing = meta.is_none();
+        if meta_missing && (now - timestamp) < 60.0 {
+            eligible = false;
+        }
+        if !eligible {
+            if let Some(bare) = &bare_path {
+                referenced_repos.insert(real_path(bare));
+            }
+            continue;
+        }
+
+        let task_bytes = dir_size_bytes(&path);
+        if !dry_run {
+            let work_dir = path.join("work");
+            if work_dir.is_dir()
+                && let Some(bare) = &bare_path
+                && bare.is_dir()
+            {
+                match FileLock::acquire(&lock_path(bare), Duration::from_secs(30)) {
+                    Ok(_lock) => {
+                        Command::new("git")
+                            .arg("-C")
+                            .arg(bare)
+                            .args(["worktree", "remove", "--force"])
+                            .arg(&work_dir)
+                            .output()?;
+                        if let Some(branch) = meta
+                            .as_ref()
+                            .map(|meta| meta.branch.as_str())
+                            .filter(|branch| !branch.is_empty())
+                        {
+                            Command::new("git")
+                                .arg("-C")
+                                .arg(bare)
+                                .args(["branch", "-D", branch])
+                                .output()?;
+                        }
+                    }
+                    Err(LockError::Timeout) => {
+                        referenced_repos.insert(real_path(bare));
+                        continue;
+                    }
+                    Err(LockError::Io(error)) => return Err(error),
+                }
+            }
+            fs::remove_dir_all(&path)?;
+        }
+        reclaimed_bytes += task_bytes;
+        removed_tasks.push(task_id);
     }
 
     let bare_repos = find_bare_repos(&repos_root);
@@ -435,9 +400,10 @@ pub fn gc_local(
         for bare in &bare_repos {
             match FileLock::acquire(&lock_path(bare), Duration::from_secs(0)) {
                 Ok(_lock) => {
-                    let bare_text = bare.to_string_lossy().into_owned();
                     Command::new("git")
-                        .args(["-C", &bare_text, "worktree", "prune"])
+                        .arg("-C")
+                        .arg(bare)
+                        .args(["worktree", "prune"])
                         .output()?;
                 }
                 Err(LockError::Timeout) => continue,
@@ -532,15 +498,15 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
         }
         let (vm_status, spec, context) = match item.vm.as_ref() {
             Some(vm) => {
-                let status = text_or_dash(&vm.status);
-                let cpus = text_or_dash(&vm.cpus);
-                let memory = text_or_dash(&vm.memory);
+                let status = non_empty_or_dash(&vm.status).to_string();
+                let cpus = non_empty_or_dash(&vm.cpus);
+                let memory = non_empty_or_dash(&vm.memory);
                 let spec = if cpus != "-" || memory != "-" {
                     format!("{cpus}c/{memory}")
                 } else {
                     "-".to_string()
                 };
-                (status, spec, text_or_dash(&vm.busy_label))
+                (status, spec, non_empty_or_dash(&vm.busy_label).to_string())
             }
             None => ("error".to_string(), "-".to_string(), "-".to_string()),
         };
@@ -548,13 +514,12 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
             Some(delegate) => format!("{}/{}", delegate.tasks_running, delegate.tasks_total),
             None => "0/0".to_string(),
         };
-        let delegate_disk = match item.disk.as_ref() {
-            Some(disk) => format_bytes(disk.tasks_bytes + disk.repos_bytes),
-            None => format_bytes(0),
-        };
-        let vm_disk = match item.disk.as_ref() {
-            Some(disk) => format_bytes(disk.msb_home_bytes + disk.mise_layer_bytes),
-            None => format_bytes(0),
+        let (delegate_disk, vm_disk) = match item.disk.as_ref() {
+            Some(disk) => (
+                format_bytes(disk.tasks_bytes + disk.repos_bytes),
+                format_bytes(disk.msb_home_bytes + disk.mise_layer_bytes),
+            ),
+            None => (format_bytes(0), format_bytes(0)),
         };
         rows.push(vec![
             name,
@@ -586,39 +551,30 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
     Ok(0)
 }
 
-pub fn cmd_gc(cfg: &Config, _msb: &Msb, args: GcArgs) -> Result<i32> {
+pub fn cmd_gc(cfg: &Config, args: GcArgs) -> Result<i32> {
     let GcArgs {
         node,
-        days,
-        all_repos,
-        dry_run,
+        gc: GcOptions {
+            days,
+            all_repos,
+            dry_run,
+        },
         json: as_json,
     } = args;
     let node = node.unwrap_or_else(|| cfg.delegate_default_node.clone());
+    let days_label = format_days(days);
 
     let summary = if is_local_node(&node) {
         gc_local(cfg, days, all_repos, dry_run, &node)?
     } else {
-        let mut remote_args = vec![
-            "_node".to_string(),
-            "gc".to_string(),
-            "--days".to_string(),
-            format_days(days),
-        ];
+        let mut remote_args = vec!["_node", "gc", "--days", days_label.as_str()];
         if all_repos {
-            remote_args.push("--all-repos".to_string());
+            remote_args.push("--all-repos");
         }
         if dry_run {
-            remote_args.push("--dry-run".to_string());
+            remote_args.push("--dry-run");
         }
-        let output = run_remote_sb(&node, &remote_args, None, &[])?;
-        if !output.status.success() {
-            bail!("节点 {node} 执行 gc 失败: {}", detail_or_code(&output));
-        }
-        let mut remote_summary: GcSummary = match serde_json::from_slice(&output.stdout) {
-            Ok(summary) => summary,
-            Err(error) => bail!("节点 {node} 返回了无效 JSON: {error}"),
-        };
+        let mut remote_summary: GcSummary = fetch_remote_json(&node, remote_args, None, &[])?;
         remote_summary.node = node.clone();
         remote_summary
     };
@@ -639,7 +595,6 @@ pub fn cmd_gc(cfg: &Config, _msb: &Msb, args: GcArgs) -> Result<i32> {
     } else {
         "释放"
     };
-    let days_label = format_days(days);
     println!(
         "{prefix}节点 {} {outcome} (保留 {days_label} 天内任务): 任务 {} 个, 仓库缓存 {} 个, {reclaimed} {}",
         summary.node,
@@ -663,11 +618,11 @@ pub fn cmd_internal(cfg: &Config, msb: &Msb, command: InternalNodeCommand) -> Re
             println!("{}", serde_json::to_string(&data)?);
             Ok(0)
         }
-        InternalNodeCommand::Gc {
+        InternalNodeCommand::Gc(GcOptions {
             days,
             all_repos,
             dry_run,
-        } => {
+        }) => {
             let summary = gc_local(cfg, days, all_repos, dry_run, &local_short_hostname())?;
             println!("{}", serde_json::to_string(&summary)?);
             Ok(0)
