@@ -89,7 +89,7 @@ def _guest_env_script(cfg: Config) -> str:
     ]
     for key in sorted(cfg.guest_env):
         lines.append(f"export {key}={shlex.quote(cfg.guest_env[key])}")
-    lines.append('export PATH="$MISE_SHIMS_DIR:$SB_CONFIG_DIR/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"')
+    lines.append('export PATH="$MISE_SHIMS_DIR:$SB_CONFIG_DIR/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"')
     lines.append(
         'mkdir -p "$SB_DATA_DIR/mise" "$XDG_DATA_HOME/mise" "$XDG_CACHE_HOME/mise" "$XDG_CONFIG_HOME/mise" '
         '"$XDG_STATE_HOME/mise" "$MISE_SHIMS_DIR"'

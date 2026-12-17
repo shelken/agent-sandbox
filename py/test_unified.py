@@ -234,6 +234,10 @@ class UnifiedConfigYamlTest(unittest.TestCase):
         self.assertIn("export HOME=/root", guest_env)
         self.assertIn('export XDG_DATA_HOME="$SB_DATA_DIR/xdg/data"', guest_env)
         self.assertIn('export MISE_CACHE_DIR="$XDG_CACHE_HOME/mise"', guest_env)
+        self.assertIn(
+            'export PATH="$MISE_SHIMS_DIR:$SB_CONFIG_DIR/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"',
+            guest_env,
+        )
         toml = (current / "mise.toml").read_text()
         self.assertIn('"node" = "22"', toml)
         declared = current / ".config" / "custom" / "tool.sh"
