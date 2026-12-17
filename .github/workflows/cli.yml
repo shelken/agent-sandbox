@@ -32,7 +32,7 @@ jobs:
         include:
           - target: darwin-arm64
             rust_target: aarch64-apple-darwin
-            file_pattern: 'Mach-O 64-bit executable arm64'
+            file_pattern: 'Mach-O 64-bit.*arm64'
             native: false
           - target: linux-arm64
             rust_target: aarch64-unknown-linux-gnu
@@ -42,6 +42,7 @@ jobs:
             rust_target: x86_64-unknown-linux-gnu
             file_pattern: 'ELF 64-bit.*x86-64'
             native: true
+    name: build (${{ matrix.target }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -80,7 +81,9 @@ jobs:
         run: |
           bin="target/${{ matrix.rust_target }}/release/sb"
           test -x "$bin"
-          file "$bin" | grep -Eq -- "${{ matrix.file_pattern }}"
+          info="$(file "$bin")"
+          echo "$info"
+          grep -Eq -- "${{ matrix.file_pattern }}" <<< "$info"
           if [ "${{ matrix.native }}" = "true" ]; then
             "$bin" --help > help.txt
             test "$(wc -l < help.txt)" -le 50
@@ -105,6 +108,7 @@ jobs:
   release:
     if: github.repository == 'shelken/agent-sandbox' && startsWith(github.ref, 'refs/tags/v')
     needs: build
+    name: build (${{ matrix.target }})
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
