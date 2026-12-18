@@ -978,47 +978,15 @@ fn batch_regression_gc_permissions_private_tempfile_timeout_and_cli_exit_codes()
 
 #[test]
 fn remote_node_probe_classification_and_bootstrap_contract() {
-    use sb::delegate::bootstrap::{
-        BootstrapPlan, MISE_DARWIN_ARM64_SHA256, MISE_LINUX_ARM64_SHA256, MISE_LINUX_X64_SHA256,
-        RemotePlatform, RemoteProbe, SB_VERSION,
-    };
+    use sb::delegate::bootstrap::{BOOTSTRAP_SCRIPT, BootstrapPlan, sb_mise_spec};
+    use sb::delegate::probe::{PROBE_SCRIPT, Platform, ProbeReport};
 
-    // 1. 三平台补齐脚本：固定 mise 哈希、由 mise 解析 microsandbox/gh、零 sudo、POSIX sh -n 通过
-    for (os, arch, expected_platform, expected_sha) in [
-        (
-            "Darwin",
-            "arm64",
-            RemotePlatform::DarwinArm64,
-            MISE_DARWIN_ARM64_SHA256,
-        ),
-        (
-            "Linux",
-            "aarch64",
-            RemotePlatform::LinuxArm64,
-            MISE_LINUX_ARM64_SHA256,
-        ),
-        (
-            "Linux",
-            "x86_64",
-            RemotePlatform::LinuxX86_64,
-            MISE_LINUX_X64_SHA256,
-        ),
+    // 1. 嵌入脚本 POSIX 语法检查 + 本机真实执行 probe.sh 自检
+    for (name, script) in [
+        ("probe.sh", PROBE_SCRIPT),
+        ("bootstrap.sh", BOOTSTRAP_SCRIPT),
     ] {
-        let probe = RemoteProbe::parse(&format!(
-            "os={os}\narch={arch}\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=ok\n"
-        ));
-        let plan = BootstrapPlan::from_probe(&probe).expect("应生成补齐计划");
-        assert_eq!(plan.platform, expected_platform);
-        assert!(plan.install_mise);
-        assert_eq!(plan.missing_names(), vec!["mise", "sb", "msb", "gh"]);
-        let script = plan.build_script();
-        assert!(script.contains(expected_sha));
-        assert!(script.contains(&format!("github:shelken/agent-sandbox@{SB_VERSION}")));
-        assert!(script.contains("microsandbox"));
-        assert!(script.contains(" gh"));
-        assert!(script.contains("MISE_MINIMUM_RELEASE_AGE=0"));
-        assert!(!script.contains("sudo"), "自动补齐脚本严禁包含 sudo");
-
+        assert!(!script.contains("sudo"), "{name} 严禁包含 sudo");
         let syntax = Command::new("sh")
             .arg("-n")
             .stdin(std::process::Stdio::piped())
@@ -1029,19 +997,62 @@ fn remote_node_probe_classification_and_bootstrap_contract() {
                 child.wait()
             })
             .unwrap();
-        assert!(syntax.success(), "补齐脚本应通过 sh -n 语法检查");
+        assert!(syntax.success(), "{name} 应通过 sh -n 语法检查");
+    }
+    let real_probe = Command::new("sh")
+        .arg("-s")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(PROBE_SCRIPT.as_bytes())?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(real_probe.status.success());
+    let local_report = ProbeReport::parse(&String::from_utf8_lossy(&real_probe.stdout));
+    assert!(local_report.platform.is_some());
+    assert!(local_report.has_git);
+
+    // 2. 三平台参数计划生成（零版本/URL硬编码、已有工具自动跳过）
+    let expected_sb = sb_mise_spec();
+    assert!(expected_sb.starts_with("github:shelken/agent-sandbox@"));
+    for (os, arch, expected_platform) in [
+        ("Darwin", "arm64", Platform::DarwinArm64),
+        ("Linux", "aarch64", Platform::LinuxArm64),
+        ("Linux", "x86_64", Platform::LinuxX86_64),
+    ] {
+        let report = ProbeReport::parse(&format!(
+            "os={os}\narch={arch}\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=ok\n"
+        ));
+        let plan = BootstrapPlan::from_report(&report).expect("应生成补齐计划");
+        assert_eq!(plan.platform, expected_platform);
+        assert_eq!(plan.missing_names(), vec!["mise", "sb", "msb", "gh"]);
+        assert_eq!(
+            plan.script_args(),
+            vec![
+                expected_platform.label().to_string(),
+                "1".to_string(),
+                expected_sb.clone(),
+                "microsandbox".to_string(),
+                "gh".to_string(),
+            ]
+        );
     }
 
-    // 已有 mise/gh/sb 时只补缺 msb
-    let partial = RemoteProbe::parse(
+    let partial = ProbeReport::parse(
         "os=Linux\narch=x86_64\nsb=/home/u/.local/share/mise/shims/sb\nmsb=\nmise=/usr/local/bin/mise\ngit=/usr/bin/git\ngh=/usr/bin/gh\ncurl=/usr/bin/curl\nkvm=ok\n",
     );
-    let partial_plan = BootstrapPlan::from_probe(&partial).unwrap();
-    assert!(!partial_plan.install_mise);
-    assert_eq!(partial_plan.missing_names(), vec!["msb"]);
-    let partial_script = partial_plan.build_script();
-    assert!(!partial_script.contains("curl -fsSL"));
-    assert!(partial_script.contains("mise use -g microsandbox"));
+    let partial_plan = BootstrapPlan::from_report(&partial).unwrap();
+    assert_eq!(
+        partial_plan.script_args(),
+        vec!["linux/x86_64", "0", "microsandbox"]
+    );
 
     // 2. 通过假 ssh 二进制端到端验证 sb nodes 四态分级、--debug 与非交互 sb up --node
     let tmp = TempDir::new("p1-2-probe");
@@ -1086,7 +1097,7 @@ case "$host" in
     exit 255
     ;;
   bare-linux)
-    if printf '%s' "$cmd" | grep -q 'uname -s'; then
+    if [ "$cmd" = "sh -s" ]; then
       printf 'os=Linux\narch=x86_64\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=ok\n'
       exit 0
     fi
@@ -1157,7 +1168,7 @@ esac
     );
     assert_eq!(find("nokvm-linux")["state"], "unhealthy");
     assert!(
-        find("nokvm-linux")["fix_hint"]
+        find("nokvm-linux")["error"]
             .as_str()
             .unwrap()
             .contains("kvm")

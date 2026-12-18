@@ -35,16 +35,29 @@ pub fn remote_sb_command(args: impl IntoIterator<Item = impl AsRef<str>>) -> Str
     format!("{REMOTE_PATH_EXPORT}; exec sb {quoted}")
 }
 
+fn sh_stdin_command(args: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    let quoted = args
+        .into_iter()
+        .map(|arg| shell_quote(arg.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if quoted.is_empty() {
+        "sh -s".to_string()
+    } else {
+        format!("sh -s -- {quoted}")
+    }
+}
+
 pub fn run_remote_shell(
     node: &str,
-    script: &str,
+    command_line: &str,
     input_text: Option<&str>,
     ssh_options: &[&str],
 ) -> Result<Output> {
     let mut command = Command::new("ssh");
     command.arg("-o").arg("BatchMode=yes");
     command.args(ssh_options);
-    command.arg(node).arg(script);
+    command.arg(node).arg(command_line);
     command.stdin(if input_text.is_some() {
         Stdio::piped()
     } else {
@@ -69,16 +82,40 @@ pub fn run_remote_shell(
     }
 }
 
-pub fn run_remote_shell_to_stderr(node: &str, script: &str, ssh_options: &[&str]) -> Result<i32> {
+pub fn run_remote_script(
+    node: &str,
+    script: &str,
+    args: impl IntoIterator<Item = impl AsRef<str>>,
+    ssh_options: &[&str],
+) -> Result<Output> {
+    run_remote_shell(node, &sh_stdin_command(args), Some(script), ssh_options)
+}
+
+pub fn run_remote_script_to_stderr(
+    node: &str,
+    script: &str,
+    args: impl IntoIterator<Item = impl AsRef<str>>,
+    ssh_options: &[&str],
+) -> Result<i32> {
     let stderr_dup = io::stderr().as_fd().try_clone_to_owned()?;
     let mut command = Command::new("ssh");
     command.arg("-o").arg("BatchMode=yes");
     command.args(ssh_options);
-    command.arg(node).arg(script);
-    command.stdin(Stdio::null());
+    command.arg(node).arg(sh_stdin_command(args));
+    command.stdin(Stdio::piped());
     command.stdout(Stdio::from(stderr_dup));
     command.stderr(Stdio::inherit());
-    let status = match command.status() {
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => bail!("无法执行 ssh 连接节点 {node}: {error}"),
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let data = script.as_bytes().to_vec();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&data);
+        });
+    }
+    let status = match child.wait() {
         Ok(status) => status,
         Err(error) => bail!("无法执行 ssh 连接节点 {node}: {error}"),
     };
@@ -93,6 +130,27 @@ pub fn run_remote_sb(
     ssh_options: &[&str],
 ) -> Result<Output> {
     run_remote_shell(node, &remote_sb_command(sb_args), input_text, ssh_options)
+}
+
+pub fn run_remote_sb_to_stderr(
+    node: &str,
+    sb_args: impl IntoIterator<Item = impl AsRef<str>>,
+    ssh_options: &[&str],
+) -> Result<i32> {
+    let stderr_dup = io::stderr().as_fd().try_clone_to_owned()?;
+    let mut command = Command::new("ssh");
+    command.arg("-o").arg("BatchMode=yes");
+    command.args(ssh_options);
+    command.arg(node).arg(remote_sb_command(sb_args));
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::from(stderr_dup));
+    command.stderr(Stdio::inherit());
+    let status = match command.status() {
+        Ok(status) => status,
+        Err(error) => bail!("无法执行 ssh 连接节点 {node}: {error}"),
+    };
+    let rc = exit_code(&status);
+    Ok(if rc < 0 { 128 - rc } else { rc })
 }
 
 pub fn fetch_remote_json<T: DeserializeOwned>(

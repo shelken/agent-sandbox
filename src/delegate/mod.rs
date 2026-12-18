@@ -1,6 +1,7 @@
 pub mod bootstrap;
 pub mod model;
 pub mod nodes;
+pub mod probe;
 pub mod remote;
 pub mod worker;
 

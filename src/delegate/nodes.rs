@@ -16,9 +16,9 @@ use crate::runtime::msb::Msb;
 use crate::runtime::{self, StatusData};
 use crate::util::{non_empty_or_dash, parse_iso_timestamp, real_path};
 
-use super::bootstrap::{local_platform_label, probe_remote_node};
 use super::model::{TaskMeta, iter_local_tasks, lock_path, repo_cache_path, tasks_root};
 use super::parse_nonneg_f64;
+use super::probe::{local_platform_label, probe_remote};
 use super::remote::{fetch_remote_json, format_table, is_local_node, local_short_hostname};
 
 #[derive(Args)]
@@ -111,8 +111,6 @@ pub struct NodeStatus {
     pub state: NodeState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fix_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,7 +132,6 @@ impl NodeStatus {
             reachable: false,
             state: NodeState::Unreachable,
             platform: None,
-            fix_hint: None,
             missing_tools: Vec::new(),
             error: Some(error),
             vm: None,
@@ -155,7 +152,6 @@ impl NodeStatus {
             reachable: true,
             state: NodeState::NotDeployed,
             platform: Some(platform),
-            fix_hint: Some(format!("sb up --node {node}")),
             missing_tools,
             error: Some(reason),
             vm: None,
@@ -165,18 +161,12 @@ impl NodeStatus {
         }
     }
 
-    pub fn unhealthy(
-        node: &str,
-        platform: Option<String>,
-        reason: String,
-        fix_hint: Option<String>,
-    ) -> Self {
+    pub fn unhealthy(node: &str, platform: Option<String>, reason: String) -> Self {
         Self {
             node: node.to_string(),
             reachable: true,
             state: NodeState::Unhealthy,
             platform,
-            fix_hint,
             missing_tools: Vec::new(),
             error: Some(reason),
             vm: None,
@@ -297,29 +287,22 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
         mise_layer_bytes: dir_size_bytes(Path::new(&cfg.mise_host_dir)),
     };
     let msb_available = msb.bin().is_ok();
-    let (state, error, fix_hint, missing_tools) = if !msb_available {
+    let (state, error, missing_tools) = if !msb_available {
         (
             NodeState::NotDeployed,
             Some("缺少 msb".to_string()),
-            Some("sb up".to_string()),
             vec!["msb".to_string()],
         )
     } else if let Some(err) = &vm_error {
-        (
-            NodeState::Unhealthy,
-            Some(err.clone()),
-            Some("sb doctor".to_string()),
-            Vec::new(),
-        )
+        (NodeState::Unhealthy, Some(err.clone()), Vec::new())
     } else {
-        (NodeState::Ready, None, None, Vec::new())
+        (NodeState::Ready, None, Vec::new())
     };
     Ok(NodeStatus {
         node: node_name.to_string(),
         reachable: true,
         state,
         platform: Some(local_platform_label()),
-        fix_hint,
         missing_tools,
         error,
         vm,
@@ -554,7 +537,7 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, tracer: &Tracer, args: NodesArgs) -> R
             if is_local_node(node) {
                 tracer.span("probe", node, || collect_local_node(cfg, msb, node))
             } else {
-                Ok(probe_remote_node(node, tracer).0)
+                Ok(probe_remote(node, tracer).0)
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -576,8 +559,13 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, tracer: &Tracer, args: NodesArgs) -> R
             rows.push(row);
             if let Some(reason) = item.error.as_deref().filter(|value| !value.is_empty()) {
                 let mut note = format!("[sb] 节点 {name} ({state_label}): {reason}");
-                if let Some(hint) = item.fix_hint.as_deref().filter(|value| !value.is_empty()) {
-                    note.push_str(&format!(" | 建议: {hint}"));
+                if item.state == NodeState::NotDeployed {
+                    let cmd = if is_local_node(&name) {
+                        "sb up".to_string()
+                    } else {
+                        format!("sb up --node {name}")
+                    };
+                    note.push_str(&format!(" | 运行: {cmd}"));
                 }
                 notes.push(note);
             }
