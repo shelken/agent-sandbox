@@ -195,7 +195,13 @@ impl Config {
             (format!("{home}/Data/sandboxes/config"), false)
         };
         let default_msb_home = format!("{home}/Data/sandboxes/msb");
-        let msb_home_value = env_or(env, "MSB_HOME", raw.msb_home.unwrap_or(default_msb_home));
+        let msb_home_value = env_or(
+            env,
+            "MSB_HOME",
+            raw.msb_home
+                .filter(|v| !v.is_empty())
+                .unwrap_or(default_msb_home),
+        );
         let msb_home = expand_path(&msb_home_value, home);
         let raw_msb_config = opt_path(raw.msb_config, home);
         let msb_config = env_or(env, "MSB_CONFIG_PATH", raw_msb_config);

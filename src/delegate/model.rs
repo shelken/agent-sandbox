@@ -290,6 +290,15 @@ pub fn read_text_if_exists(path: &Path) -> Result<String> {
     }
 }
 
+fn read_optional_meta(path: &Path) -> Result<Option<TaskMeta>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(serde_json::from_str(&text).ok())
+}
+
 pub fn iter_local_tasks(cfg: &Config) -> Result<Vec<LocalTaskEntry>> {
     let root = tasks_root(cfg);
     let entries = match fs::read_dir(&root) {
@@ -314,7 +323,7 @@ pub fn iter_local_tasks(cfg: &Config) -> Result<Vec<LocalTaskEntry>> {
         if validate_task_id(&id).is_err() {
             continue;
         }
-        let meta = read_json(&dir.join("meta.json")).ok();
+        let meta = read_optional_meta(&dir.join("meta.json"))?;
         tasks.push(LocalTaskEntry { id, dir, meta });
     }
     tasks.sort_by(|left, right| left.id.cmp(&right.id));
@@ -360,6 +369,13 @@ pub fn wait_local_task(
         .ok_or_else(|| {
             crate::error::SbError::msg(format!("秒数超出可表示范围，收到: {timeout_s}"))
         })?;
+    let interval = (interval_s.is_finite() && interval_s > 0.0)
+        .then(|| Duration::try_from_secs_f64(interval_s).ok())
+        .flatten()
+        .ok_or_else(|| {
+            crate::error::SbError::msg(format!("需要大于 0 的秒数，收到: {interval_s}"))
+        })?;
+    let min_sleep = Duration::from_millis(50);
     loop {
         let meta: TaskMeta = read_json(&meta_path)?;
         if meta.status.is_terminal() {
@@ -374,10 +390,8 @@ pub fn wait_local_task(
                 meta.status
             );
         }
-        let remaining = deadline
-            .saturating_duration_since(Instant::now())
-            .as_secs_f64();
-        thread::sleep(Duration::from_secs_f64(interval_s.min(remaining.max(0.05))));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(interval.min(remaining.max(min_sleep)));
     }
 }
 

@@ -112,7 +112,7 @@ impl NodeStatus {
 }
 
 fn whole_days(days: f64) -> Option<i64> {
-    (days.fract() == 0.0 && days.abs() <= i64::MAX as f64).then_some(days as i64)
+    (days.fract() == 0.0 && days.abs() < (1u64 << 63) as f64).then_some(days as i64)
 }
 
 fn serialize_days<SerializerType>(

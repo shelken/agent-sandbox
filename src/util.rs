@@ -6,6 +6,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -153,12 +154,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 // 0600 独占创建临时文件，写入后原子 rename 到目标，避免内容以默认 umask 权限落地
 pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_file_name(format!(".sb-tmp-{}", random_hex(6)));
-    let written =
-        write_private_create(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
-    if written.is_err() {
+    write_private_create(&temporary, bytes)?;
+    if let Err(error) = fs::rename(&temporary, path) {
         let _ = fs::remove_file(&temporary);
+        return Err(error.into());
     }
-    Ok(written?)
+    Ok(())
 }
 
 fn write_private_create(path: &Path, bytes: &[u8]) -> std::result::Result<(), std::io::Error> {
@@ -167,7 +168,10 @@ fn write_private_create(path: &Path, bytes: &[u8]) -> std::result::Result<(), st
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(bytes)?;
+    if let Err(error) = file.write_all(bytes) {
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -179,10 +183,7 @@ pub struct PrivateTempFile {
 impl PrivateTempFile {
     pub fn create(prefix: &str, suffix: &str, bytes: &[u8]) -> Result<Self> {
         let path = std::env::temp_dir().join(format!("{prefix}{}{suffix}", random_hex(8)));
-        if let Err(error) = write_private_create(&path, bytes) {
-            let _ = fs::remove_file(&path);
-            return Err(error.into());
-        }
+        write_private_create(&path, bytes)?;
         Ok(Self { path })
     }
 
@@ -194,6 +195,47 @@ impl PrivateTempFile {
 impl Drop for PrivateTempFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub struct SigintGuard {
+    old: libc::sigaction,
+}
+
+static SIGINT_RECEIVED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn ignore_sigint(_: libc::c_int) {
+    // async-signal-safe: 只置原子标志
+    SIGINT_RECEIVED.store(true, Ordering::Relaxed);
+}
+
+impl SigintGuard {
+    pub fn install() -> Self {
+        SIGINT_RECEIVED.store(false, Ordering::Relaxed);
+        // 不能用 SIG_IGN：它会被 exec 继承，导致沙箱内子进程无法被 Ctrl-C 中断。
+        unsafe {
+            // SAFETY: sigaction 结构体由 libc 初始化与读取，作用域内指针均有效。
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = ignore_sigint as *const () as usize;
+            libc::sigemptyset(&mut action.sa_mask);
+            action.sa_flags = 0;
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(libc::SIGINT, &action, &mut old);
+            Self { old }
+        }
+    }
+
+    pub fn interrupted(&self) -> bool {
+        SIGINT_RECEIVED.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for SigintGuard {
+    fn drop(&mut self) {
+        // SAFETY: self.old 来自 install 时 libc::sigaction 的有效快照。
+        unsafe {
+            libc::sigaction(libc::SIGINT, &self.old, std::ptr::null_mut());
+        }
     }
 }
 

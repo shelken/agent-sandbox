@@ -10,23 +10,34 @@ fn invalid(path: &Path, detail: impl std::fmt::Display) -> SbError {
     SbError::msg(format!("无法解析 {}: {detail}", path.display()))
 }
 
-fn merge_mapping(out: &mut Map<String, Value>, node: &Yaml<'_>, path: &Path) -> Result<()> {
-    let Some(source) = node.as_mapping() else {
-        return Err(invalid(path, "合并键 << 的值必须是映射或映射列表"));
-    };
-    // 先在本层展开（显式键覆盖嵌套合并键），再整体并入目标，目标已有的键优先
-    let mut merged = Map::new();
-    for (key, value) in source {
+fn untag<'a>(mut node: &'a Yaml<'a>) -> &'a Yaml<'a> {
+    while let Yaml::Tagged(_, inner) = node {
+        node = inner;
+    }
+    node
+}
+
+fn convert_mapping(mapping: &saphyr::Mapping<'_>, path: &Path) -> Result<Map<String, Value>> {
+    let mut out = Map::new();
+    for (key, value) in mapping {
         let Some(name) = key.as_str() else {
             return Err(invalid(path, "映射的键必须是字符串"));
         };
         if name == "<<" {
-            apply_merge(&mut merged, value, path)?;
+            apply_merge(&mut out, value, path)?;
             continue;
         }
-        merged.insert(name.to_string(), convert(value, path)?);
+        out.insert(name.to_string(), convert(value, path)?);
     }
-    for (name, value) in merged {
+    Ok(out)
+}
+
+fn merge_mapping(out: &mut Map<String, Value>, node: &Yaml<'_>, path: &Path) -> Result<()> {
+    let Some(source) = untag(node).as_mapping() else {
+        return Err(invalid(path, "合并键 << 的值必须是映射或映射列表"));
+    };
+    // 先在本层展开（显式键覆盖嵌套合并键），再整体并入目标，目标已有的键优先
+    for (name, value) in convert_mapping(source, path)? {
         out.entry(name).or_insert(value);
     }
     Ok(())
@@ -34,7 +45,7 @@ fn merge_mapping(out: &mut Map<String, Value>, node: &Yaml<'_>, path: &Path) -> 
 
 // 标准 YAML merge 语义：当前映射的显式键优先，合并列表内靠前的映射优先于靠后的
 fn apply_merge(out: &mut Map<String, Value>, value: &Yaml<'_>, path: &Path) -> Result<()> {
-    match value {
+    match untag(value) {
         Yaml::Mapping(_) => merge_mapping(out, value, path),
         Yaml::Sequence(items) => {
             for item in items {
@@ -48,20 +59,7 @@ fn apply_merge(out: &mut Map<String, Value>, value: &Yaml<'_>, path: &Path) -> R
 
 fn convert(node: &Yaml<'_>, path: &Path) -> Result<Value> {
     match node {
-        Yaml::Mapping(mapping) => {
-            let mut out = Map::new();
-            for (key, value) in mapping {
-                let Some(name) = key.as_str() else {
-                    return Err(invalid(path, "映射的键必须是字符串"));
-                };
-                if name == "<<" {
-                    apply_merge(&mut out, value, path)?;
-                    continue;
-                }
-                out.insert(name.to_string(), convert(value, path)?);
-            }
-            Ok(Value::Object(out))
-        }
+        Yaml::Mapping(mapping) => Ok(Value::Object(convert_mapping(mapping, path)?)),
         Yaml::Sequence(items) => {
             let converted = items
                 .iter()

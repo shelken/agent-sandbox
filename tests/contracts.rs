@@ -3,6 +3,7 @@ use std::ffi::{CString, OsStr};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -640,12 +641,12 @@ fn batch_regression_delegatedir_env_yaml_merge_and_null_semantics() {
     let home = tmp.path().join("home");
     let xdg = tmp.path().join("xdg");
 
-    // 空 delegate.root_dir 回退默认 .delegate 目录
+    // 空 delegate.root_dir 与空 msb_home 回退默认路径
     let workspace = home.join("workspace");
     write_config(
         &xdg,
         &format!(
-            "mount_roots:\n  - \"{}\"\ndelegate:\n  root_dir: \"\"\n",
+            "mount_roots:\n  - \"{}\"\nmsb_home: \"\"\ndelegate:\n  root_dir: \"\"\n",
             workspace.display()
         ),
     );
@@ -654,6 +655,10 @@ fn batch_regression_delegatedir_env_yaml_merge_and_null_semantics() {
         cfg.delegate_root_dir.ends_with("/workspace/.delegate"),
         "{}",
         cfg.delegate_root_dir
+    );
+    assert_eq!(
+        cfg.msb_home,
+        format!("{}/Data/sandboxes/msb", home.display())
     );
 
     // 无关非 UTF-8 环境变量不影响 sb 启动（子进程隔离，不污染当前进程环境）
@@ -690,7 +695,7 @@ fn batch_regression_delegatedir_env_yaml_merge_and_null_semantics() {
         .contains("超出沙箱能力上限")
     );
 
-    // network: null / image: null / volume: { name: v } 报错或拒绝
+    // network: null / image: null / idle_timeout: null / volume: { name: v } 报错或拒绝
     for (yaml, expected) in [
         (
             "mount_roots:\n  - ~/workspace\nnetwork: null\n",
@@ -698,6 +703,10 @@ fn batch_regression_delegatedir_env_yaml_merge_and_null_semantics() {
         ),
         (
             "mount_roots:\n  - ~/workspace\nimage: null\n",
+            "expected a string",
+        ),
+        (
+            "mount_roots:\n  - ~/workspace\nidle_timeout: null\n",
             "expected a string",
         ),
         (
@@ -710,15 +719,16 @@ fn batch_regression_delegatedir_env_yaml_merge_and_null_semantics() {
         assert!(err.contains(expected), "{yaml} -> {err}");
     }
 
-    // YAML 合并键 <<: *alias 展开，显式键优先
+    // YAML 合并键 <<: *alias 展开（显式键优先、嵌套合并、列表优先级、带 tag 映射）
     let merged_yaml = tmp.path().join("merged.yaml");
     write(
         &merged_yaml,
-        "base: &b\n  cpus: 4\n  memory: 8G\noverride:\n  <<: *b\n  cpus: 8\n",
+        "gp: &gp\n  a: 1\n  b: 1\n  c: 1\nbase: &b !custom\n  <<: *gp\n  b: 2\nalt: &alt\n  b: 9\n  c: 3\noverride:\n  a: 10\n  <<: [*b, *alt]\n",
     );
     let value = load_value(&merged_yaml).unwrap();
-    assert_eq!(value["override"]["cpus"], json!(8));
-    assert_eq!(value["override"]["memory"], json!("8G"));
+    assert_eq!(value["override"]["a"], json!(10));
+    assert_eq!(value["override"]["b"], json!(2));
+    assert_eq!(value["override"]["c"], json!(1));
 
     // 纯 null / 空注释 .sandbox.yaml 规范化哈希 = sha256("null\n")
     let sandbox = tmp.path().join(".sandbox.yaml");
@@ -797,20 +807,81 @@ fn batch_regression_gc_permissions_private_tempfile_timeout_and_cli_exit_codes()
     );
     let cfg = Config::load_from_env(&base_env(&home, &xdg)).unwrap();
 
-    // 非 root 下 tasks/ 不可读时 gc_local 返回 Err 且绝不误删 repos/
+    // 非 root 下 tasks/ 或 meta.json 不可读时 gc_local 返回 Err 且绝不误删 repos/
     if unsafe { libc::geteuid() } != 0 {
         let tasks = root.join("tasks");
         let task_id = "20260101-123456-abcd";
         let task_dir = tasks.join(task_id);
+        let meta_path = task_dir.join("meta.json");
         let repo_dir = root.join("repos/other/sample.git");
-        write(&task_dir.join("meta.json"), "{}");
+        write(&meta_path, "{}");
         fs::create_dir_all(&repo_dir).unwrap();
         fs::set_permissions(&tasks, fs::Permissions::from_mode(0o000)).unwrap();
         let summary = gc_local(&cfg, 0.0, true, false, "local");
         fs::set_permissions(&tasks, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(summary.is_err(), "tasks 不可读时 gc_local 必须报错");
         assert!(repo_dir.is_dir(), "扫描失败时仓库缓存不能被误删");
+
+        fs::set_permissions(&meta_path, fs::Permissions::from_mode(0o000)).unwrap();
+        let meta_err = gc_local(&cfg, 0.0, true, false, "local");
+        fs::set_permissions(&meta_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(meta_err.is_err(), "meta.json 不可读时 gc_local 必须报错");
+        assert!(task_dir.is_dir(), "meta.json 不可读时任务目录不能被误删");
+        assert!(repo_dir.is_dir(), "meta.json 不可读时仓库缓存不能被误删");
     }
+
+    // sb up 在 msb create 期间收到 SIGINT 后，专属 TMPDIR 下不残留临时 VM 配置 JSON
+    let sig_tmp = tmp.path().join("sig-tmp");
+    let fake_bin = tmp.path().join("fake-bin");
+    let ready = sig_tmp.join("create-started");
+    fs::create_dir_all(&sig_tmp).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_msb = fake_bin.join("msb");
+    write(
+        &fake_msb,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n  volume) exit 0 ;;\n  inspect) exit 1 ;;\n  create)\n    touch \"{}\"\n    exec sleep 30\n    ;;\nesac\nexit 0\n",
+            ready.display()
+        ),
+    );
+    fs::set_permissions(&fake_msb, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut child = Command::new(SB_BIN)
+        .arg("up")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("TMPDIR", &sig_tmp)
+        .env("PATH", &path_env)
+        .env_remove("SB_CONFIG")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if ready.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(ready.is_file(), "fake msb create 必须已启动");
+    unsafe {
+        // 模拟终端 Ctrl-C：向整个子进程组发送 SIGINT
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGINT);
+    }
+    let status = child.wait().unwrap();
+    assert!(!status.success());
+    let leaked: Vec<_> = fs::read_dir(&sig_tmp)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("sb-sb-main-") && name.ends_with(".json"))
+        .collect();
+    assert!(leaked.is_empty(), "SIGINT 后不应残留临时配置: {leaked:?}");
 
     // PrivateTempFile 创建权限 0600 且 Drop 后自动删除
     let temp = PrivateTempFile::create("sb-test-", ".json", b"{}").unwrap();
@@ -846,6 +917,9 @@ fn batch_regression_gc_permissions_private_tempfile_timeout_and_cli_exit_codes()
             .unwrap()
     };
     assert_eq!(sb(&["delegate"]), 0);
+    assert_eq!(sb(&["--debug", "delegate"]), 0);
+    assert_eq!(sb(&["delegate", "--debug"]), 0);
+    assert_eq!(sb(&["delegate", "--"]), 1);
     assert_eq!(sb(&[]), 1);
     assert_eq!(sb(&["sync", "extra"]), 1);
     assert_eq!(

@@ -20,7 +20,7 @@ use crate::config::{
 use crate::error::{Result, SbError};
 use crate::runtime::locks::{FileLock, LockError};
 use crate::runtime::msb::Msb;
-use crate::util::{PrivateTempFile, exit_code, real_path, sha256_hex};
+use crate::util::{PrivateTempFile, SigintGuard, exit_code, real_path, sha256_hex};
 
 const MISE_PLACEHOLDER: &str = "__SB_MISE_HOST__";
 const RUNTIME_PLACEHOLDER: &str = "__SB_RUNTIME_HOST__";
@@ -284,34 +284,36 @@ fn ensure_locked(cfg: &Config, msb: &Msb) -> Result<()> {
         msb.must(create_volume, true)?;
     }
 
-    let conf_json = serde_json::to_string_pretty(&want.msb_conf())?;
-    let conf_file = PrivateTempFile::create("sb-sb-main-", ".json", conf_json.as_bytes())?;
-    reuse(cfg, msb, &want, &fingerprint, conf_file.path())
+    reuse(cfg, msb, &want, &fingerprint)
 }
 
-fn reuse(
-    cfg: &Config,
-    msb: &Msb,
-    want: &Desired,
-    fingerprint: &str,
-    conf_path: &Path,
-) -> Result<()> {
+fn create_vm(msb: &Msb, want: &Desired, fingerprint: &str) -> Result<()> {
+    let conf_json = serde_json::to_string_pretty(&want.msb_conf())?;
+    // 覆盖 msb create 期间的 SIGINT，确保 Ctrl-C 时 PrivateTempFile::drop 正常删掉含配置的临时文件
+    let _guard = SigintGuard::install();
+    let conf_file = PrivateTempFile::create("sb-sb-main-", ".json", conf_json.as_bytes())?;
     let label = format!("ceiling_fingerprint={fingerprint}");
-    let create: [&OsStr; 7] = [
-        OsStr::new("create"),
-        OsStr::new("--name"),
-        OsStr::new(VM_NAME),
-        OsStr::new("--conf"),
-        conf_path.as_os_str(),
-        OsStr::new("--label"),
-        OsStr::new(&label),
-    ];
+    msb.must(
+        [
+            OsStr::new("create"),
+            OsStr::new("--name"),
+            OsStr::new(VM_NAME),
+            OsStr::new("--conf"),
+            conf_file.path().as_os_str(),
+            OsStr::new("--label"),
+            OsStr::new(&label),
+        ],
+        true,
+    )
+}
+
+fn reuse(cfg: &Config, msb: &Msb, want: &Desired, fingerprint: &str) -> Result<()> {
     let Some(state) = msb.inspect(VM_NAME)? else {
         eprintln!(
             "[sb] 正在创建主 VM: {VM_NAME} (上限指纹: {})...",
             &fingerprint[..12]
         );
-        msb.must(create, true)?;
+        create_vm(msb, want, fingerprint)?;
         msb.wait_running(VM_NAME)?;
         eprintln!("[sb] 主 VM {VM_NAME} 创建并启动成功");
         eprintln!("[sb] 首次创建自动执行 sb sync 补齐工具...");
@@ -356,7 +358,7 @@ fn reuse(
     );
     msb.capture(["stop", VM_NAME])?;
     msb.capture(["rm", "--force", VM_NAME])?;
-    msb.must(create, true)?;
+    create_vm(msb, want, fingerprint)?;
     msb.wait_running(VM_NAME)?;
     eprintln!("[sb] 主 VM {VM_NAME} 重建完成并已启动");
     Ok(())

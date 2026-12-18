@@ -63,6 +63,16 @@ where
     Ok(Some(roots.unwrap_or_default()))
 }
 
+// 省略时回退 None，显式写 null 时报错（与旧版 ceiling.py 的 required 校验一致）
+fn deserialize_present_string<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawCeiling {
     #[serde(default = "default_image")]
@@ -78,6 +88,7 @@ pub struct RawCeiling {
     #[serde(default = "default_network")]
     pub network: RawNetwork,
     pub secrets: Option<BTreeMap<String, RawSecret>>,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
     pub idle_timeout: Option<String>,
 }
 

@@ -1,11 +1,10 @@
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::Command as ProcessCommand;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use clap::error::ErrorKind;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::bail;
 use crate::config::{Config, GUEST_CONTEXTS_DIR, GUEST_LAUNCHER, VM_NAME};
@@ -16,7 +15,7 @@ use crate::policy::approval::ApprovalState;
 use crate::policy::{self, Plan, approval};
 use crate::runtime::msb::Msb;
 use crate::runtime::{self, CountError, mirror, sync};
-use crate::util::{output_detail, random_u64};
+use crate::util::{SigintGuard, output_detail, random_u64};
 
 #[derive(Parser)]
 #[command(
@@ -99,47 +98,6 @@ enum Command {
         #[command(subcommand)]
         command: nodes::InternalNodeCommand,
     },
-}
-
-struct SigintGuard {
-    old: libc::sigaction,
-}
-
-static SIGINT_RECEIVED: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn ignore_sigint(_: libc::c_int) {
-    // async-signal-safe: 只置原子标志
-    SIGINT_RECEIVED.store(true, Ordering::Relaxed);
-}
-
-impl SigintGuard {
-    fn install() -> Self {
-        SIGINT_RECEIVED.store(false, Ordering::Relaxed);
-        // 不能用 SIG_IGN：它会被 exec 继承，导致沙箱内子进程无法被 Ctrl-C 中断。
-        unsafe {
-            // SAFETY: sigaction 结构体由 libc 初始化与读取，作用域内指针均有效。
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = ignore_sigint as *const () as usize;
-            libc::sigemptyset(&mut action.sa_mask);
-            action.sa_flags = 0;
-            let mut old: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(libc::SIGINT, &action, &mut old);
-            Self { old }
-        }
-    }
-
-    fn interrupted(&self) -> bool {
-        SIGINT_RECEIVED.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for SigintGuard {
-    fn drop(&mut self) {
-        // SAFETY: self.old 来自 install 时 libc::sigaction 的有效快照。
-        unsafe {
-            libc::sigaction(libc::SIGINT, &self.old, std::ptr::null_mut());
-        }
-    }
 }
 
 fn report_parse_error(err: clap::Error) -> i32 {
@@ -360,29 +318,23 @@ fn run_cmd(cfg: &Config, msb: &Msb, tracer: &Tracer, tty: bool, args: Vec<String
 }
 
 pub fn run(argv: Vec<String>) -> i32 {
+    // 兼容旧版 py/sb/cli.py：裸 sb delegate 打印 delegate 帮助并退出 0，裸 sb 退出 1
+    let non_debug: Vec<&str> = argv
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| *arg != "--debug")
+        .collect();
+    if non_debug == ["delegate"] {
+        let mut root = Cli::command();
+        root.build();
+        if let Some(sub) = root.find_subcommand_mut("delegate") {
+            let _ = sub.print_help();
+        }
+        return 0;
+    }
     let cli =
         match Cli::try_parse_from(std::iter::once("sb".to_string()).chain(argv.iter().cloned())) {
             Ok(cli) => cli,
-            // 兼容旧版 py/sb/cli.py：裸 sb delegate 打印 delegate 帮助并退出 0，裸 sb 退出 1
-            Err(err)
-                if err.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-                    && argv
-                        .iter()
-                        .find(|arg| arg.as_str() != "--debug")
-                        .is_some_and(|first| first == "delegate") =>
-            {
-                // 重放 argv + --help，让 clap 打印 delegate 子命令的帮助
-                match Cli::try_parse_from(
-                    std::iter::once("sb".to_string())
-                        .chain(argv.iter().cloned().chain(["--help".to_string()])),
-                ) {
-                    Ok(_) => unreachable!("delegate + --help 必然走 DisplayHelp"),
-                    Err(help) => {
-                        let _ = help.print();
-                    }
-                }
-                return 0;
-            }
             Err(err) => return report_parse_error(err),
         };
     let tracer = Tracer::new(cli.debug);
