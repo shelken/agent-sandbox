@@ -1,0 +1,65 @@
+id: no-macos-runner
+valid:
+  - |
+    jobs:
+      build:
+        runs-on: ubuntu-24.04
+  - |
+    jobs:
+      build:
+        strategy:
+          matrix:
+            include:
+              - target: darwin-arm64
+                rust_target: aarch64-apple-darwin
+                os: ubuntu-24.04
+        runs-on: ${{ matrix.os }}
+  - |
+    jobs:
+      build:
+        runs-on: ubuntu-24.04
+        steps:
+          - name: macos build
+            uses: some/action@v1
+            with:
+              os: macos-15
+          - run: echo macos-15
+  - |
+    jobs:
+      arm:
+        runs-on: ubuntu-24.04-arm
+invalid:
+  - |
+    jobs:
+      build:
+        runs-on: macos-15
+  - |
+    jobs:
+      build:
+        "runs-on": "macos-latest"
+  - |
+    jobs:
+      build:
+        runs-on: [self-hosted, macos-15]
+  - |
+    jobs:
+      build:
+        strategy:
+          matrix:
+            platform: [ubuntu-24.04, macos-15]
+        runs-on: ${{ matrix.platform }}
+  - |
+    jobs:
+      build:
+        strategy:
+          matrix:
+            include:
+              - { target: darwin-arm64, os: macos-15 }
+  - |
+    jobs:
+      build:
+        strategy:
+          matrix:
+            runner:
+              - ubuntu-24.04
+              - macos-14

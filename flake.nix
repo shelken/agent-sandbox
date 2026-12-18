@@ -16,26 +16,44 @@
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      pySrc = nixpkgs.lib.fileset.toSource {
-        root = ./py;
-        fileset = ./py/sb;
+      sbSrc = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./src
+          ./tests
+          ./guest
+        ];
+      };
+
+      lintSrc = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./sgconfig.yml
+          ./lint
+          ./.github/workflows
+        ];
       };
 
       lib = {
-        pyRoot = pySrc;
         mkSb =
           { pkgs }:
-          pkgs.writeShellApplication {
-            name = "sb";
-            runtimeInputs = [
-              pkgs.python3
-              pkgs.yq-go
+          pkgs.rustPlatform.buildRustPackage {
+            pname = "sb";
+            version = "0.1.0";
+            src = sbSrc;
+            cargoLock.lockFile = ./Cargo.lock;
+
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            nativeCheckInputs = [
+              pkgs.bashInteractive
+              pkgs.jq
               pkgs.git
             ];
-            text = ''
-              export PYTHONPATH=${pySrc}
-              export SB_GUEST_DIR=${./guest}
-              exec python3 -P -m sb "$@"
+
+            postInstall = ''
+              wrapProgram $out/bin/sb --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
             '';
           };
       };
@@ -43,42 +61,29 @@
     {
       inherit lib;
 
-      packages = forAllSystems (
-        pkgs:
-        rec {
-          sb = lib.mkSb { inherit pkgs; };
-          default = sb;
-        }
-      );
+      packages = forAllSystems (pkgs: rec {
+        sb = lib.mkSb { inherit pkgs; };
+        default = sb;
+      });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShellNoCC {
           packages = with pkgs; [
-            python3
-            yq-go
             jq
             git
             bashInteractive
             nixfmt
+            ast-grep
           ];
         };
       });
 
       checks = forAllSystems (pkgs: {
-        host-tests = pkgs.runCommand "sb-host-tests" {
-          nativeBuildInputs = with pkgs; [
-            python3
-            bashInteractive
-            jq
-            yq-go
-            git
-          ];
-        } ''
-          cp -r ${./py} py
-          cp -r ${./guest} guest
-          chmod -R u+w py guest
-          cd py
-          python3 -m unittest discover -v
+        host-tests = self.packages.${pkgs.stdenv.hostPlatform.system}.sb;
+        lint = pkgs.runCommand "sb-lint" { nativeBuildInputs = [ pkgs.ast-grep ]; } ''
+          cd ${lintSrc}
+          ast-grep test --skip-snapshot-tests
+          ast-grep scan .github/workflows
           touch "$out"
         '';
       });

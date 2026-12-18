@@ -5,3 +5,18 @@ repos:
       - id: end-of-file-fixer
       - id: trailing-whitespace
       - id: check-merge-conflict
+  - repo: local
+    hooks:
+      - id: ast-grep
+        name: ast-grep
+        description: 仓库自定义 lint 规则（禁止滥用 macOS runner 等）
+        entry: ast-grep scan
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+      - id: ast-grep-test
+        name: ast-grep-test
+        description: lint 规则的正反样例
+        entry: ast-grep test --skip-snapshot-tests
+        language: system
+        files: ^(sgconfig\.yml|lint/.*\.yml)$
+        pass_filenames: false

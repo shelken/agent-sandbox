@@ -142,6 +142,8 @@ host_credentials: false
 EOF
 
 run_sb() {
+  MSB_HOME="$E2E_MSB_HOME" \
+  MSB_CONFIG_PATH="$E2E_MSB_CONFIG" \
   SB_CONFIG="$SB_E2E_CONFIG" \
     "$SB_BIN" "$@"
 }

@@ -1,5 +1,4 @@
-__pycache__/
-*.pyc
+/target
 result
 result-*
 .DS_Store
