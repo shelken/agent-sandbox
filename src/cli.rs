@@ -41,8 +41,11 @@ struct Cli {
 enum Command {
     /// 检查 Git、全局配置和 microsandbox 宿主环境
     Doctor,
-    /// 创建或启动主 VM，已运行且上限一致则复用
-    Up,
+    /// 创建或启动本机主 VM，或准备远端执行节点
+    Up {
+        #[arg(long, help = "检查远端工具并按需安装，不启动远端 VM")]
+        node: Option<String>,
+    },
     /// 停止主 VM
     Down {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -345,7 +348,12 @@ pub fn run(argv: Vec<String>) -> i32 {
         let msb = Msb::new(&cfg);
         match cli.command {
             Command::Doctor => doctor(&cfg, &msb),
-            Command::Up => {
+            Command::Up { node: Some(node) } if !delegate::remote::is_local_node(&node) => {
+                delegate::up(&node, &tracer)?;
+                eprintln!("[sb] 节点 {node} 已就绪");
+                Ok(0)
+            }
+            Command::Up { .. } => {
                 msb.ensure_installed()?;
                 tracer.span("vm", "ensure", || runtime::ensure(&cfg, &msb))?;
                 Ok(0)

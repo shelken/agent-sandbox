@@ -5,6 +5,7 @@ on:
     tags: ['v*.*.*']
   pull_request:
     paths:
+      - bootstrap.toml
       - Cargo.toml
       - Cargo.lock
       - src/**
@@ -85,7 +86,11 @@ jobs:
           echo "$tools/bin" >> "$GITHUB_PATH"
 
       - name: Build release binary
-        run: cargo zigbuild --release --locked --target "${{ matrix.rust_target }}"
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            export SB_RELEASE_TAG="$GITHUB_REF_NAME"
+          fi
+          cargo zigbuild --release --locked --target "${{ matrix.rust_target }}"
 
       - name: Verify binary
         run: |

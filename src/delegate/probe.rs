@@ -57,7 +57,9 @@ impl NodeStatus {
         }
         let mut status: Self = serde_json::from_slice(response)?;
         status.node = node.into();
-        if status.state == NodeState::Ready && status.protocol != Some(PROTOCOL) {
+        if matches!(status.state, NodeState::Ready | NodeState::NotDeployed)
+            && status.protocol != Some(PROTOCOL)
+        {
             status.state = NodeState::Unhealthy;
             status.error = Some("派发协议不兼容，请升级远端 sb".into());
         }
@@ -169,11 +171,43 @@ pub(super) fn local(node: &str, msb: &Msb) -> Result<NodeStatus> {
     NodeStatus::from_host(node, &String::from_utf8_lossy(&output.stdout), Some(msb))
 }
 
-pub(super) fn remote(node: &str, brief: bool, tracer: &Tracer) -> NodeStatus {
-    let args = if brief { "--brief" } else { "" };
-    let script = format!(
-        "{REMOTE_PATH_EXPORT}; if command -v sb >/dev/null 2>&1; then exec sb _node probe {args}; fi;\n{HOST_CHECK}"
-    );
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Overview,
+    Up,
+    Dispatch(DelegateMode),
+}
+
+pub(super) fn remote(node: &str, purpose: Purpose, tracer: &Tracer) -> NodeStatus {
+    let mut script = String::from(REMOTE_PATH_EXPORT);
+    if purpose != Purpose::Overview {
+        script.push_str(
+            r#"
+if command -v msb >/dev/null && ! msb inspect --help >/dev/null; then
+    echo "已有 msb 不支持 inspect，请通过原安装方式升级" >&2
+    exit 1
+fi
+"#,
+        );
+    }
+    if purpose == Purpose::Dispatch(DelegateMode::Pr) {
+        script.push_str(
+            r#"
+if command -v gh >/dev/null && ! gh pr create --help >/dev/null; then
+    echo "已有 gh 不支持 pr create，请通过原安装方式升级" >&2
+    exit 1
+fi
+"#,
+        );
+    }
+    let args = if purpose == Purpose::Overview {
+        ""
+    } else {
+        "--brief"
+    };
+    script.push_str(&format!(
+        "\nif command -v sb >/dev/null 2>&1; then exec sb _node probe {args}; fi;\n{HOST_CHECK}"
+    ));
     let command = format!("sh -c {}", shell_quote(&script));
     let result = tracer.span("node.probe", node, || {
         run_ssh(node, &command, None, &["-o", "ConnectTimeout=5"])

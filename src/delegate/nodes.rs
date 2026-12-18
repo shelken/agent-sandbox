@@ -459,7 +459,7 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, tracer: &Tracer, args: NodesArgs) -> R
             if is_local_node(node) {
                 tracer.span("node.probe", node, || collect_local_node(cfg, msb, node))
             } else {
-                Ok(probe::remote(node, false, tracer))
+                Ok(probe::remote(node, probe::Purpose::Overview, tracer))
             }
         })
         .collect::<Result<Vec<_>>>()?;

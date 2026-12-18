@@ -593,12 +593,44 @@ fn remote_probe_contract_checks_protocol_and_delivery_requirements() {
     assert_eq!(ready.node, "worker");
     ready.require_mode(DelegateMode::Report).unwrap();
     assert!(ready.require_mode(DelegateMode::Pr).is_err());
-    for version in [Value::Null, json!(0)] {
-        reply["protocol"] = version;
-        let incompatible = parse(&reply);
-        assert_eq!(incompatible.state, NodeState::Unhealthy);
-        assert!(incompatible.require_mode(DelegateMode::Report).is_err());
+    for state in ["ready", "not_deployed"] {
+        reply["state"] = json!(state);
+        for version in [Value::Null, json!(0)] {
+            reply["protocol"] = version;
+            let incompatible = parse(&reply);
+            assert_eq!(incompatible.state, NodeState::Unhealthy);
+            assert!(incompatible.require_mode(DelegateMode::Report).is_err());
+        }
     }
+}
+
+#[test]
+fn bootstrap_rejects_corrupt_archive_before_installing() {
+    let tmp = TempDir::new("bootstrap");
+    let bin = tmp.path().join(".local/share/sb/bin");
+    let archive = tmp.path().join("sb.tar.gz");
+    write(&archive, "corrupt");
+    let output = Command::new("/bin/sh")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/delegate/bootstrap.sh"
+        ))
+        .args([
+            "sb",
+            env!("CARGO_PKG_VERSION"),
+            "stdin",
+            &sha256_hex(b"original"),
+        ])
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(fs::File::open(archive).unwrap())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("SHA-256 校验失败"));
+    assert_eq!(fs::read_dir(bin).unwrap().count(), 0);
+    assert!(!tmp.path().join(".config/mise").exists());
 }
 
 #[test]

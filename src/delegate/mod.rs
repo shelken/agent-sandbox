@@ -1,3 +1,5 @@
+mod bootstrap;
+pub(crate) use bootstrap::up;
 pub mod model;
 pub mod nodes;
 mod probe;
@@ -360,7 +362,7 @@ fn cmd_run(cfg: &Config, tracer: &Tracer, args: RunArgs) -> Result<i32> {
     if is_local_node(&node) {
         dispatch_payload(cfg, &payload)?;
     } else {
-        probe::remote(&node, true, tracer).require_mode(mode)?;
+        bootstrap::prepare(&node, probe::Purpose::Dispatch(mode), tracer)?;
         let input = serde_json::to_string(&payload)?;
         let output = run_remote_sb(&node, ["_delegate", "dispatch"], Some(&input), &[])?;
         if !output.status.success() {

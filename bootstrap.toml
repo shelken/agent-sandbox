@@ -1,0 +1,14 @@
+["darwin/arm64"]
+mise = { repo = "jdx/mise", tag = "v2026.12.7", sha256 = "4f0b25ff8d1278f3e4eeef6f92cc56ca350d33920378086ecfad63f1381168f7", asset = "mise-v{version}-macos-arm64" }
+msb = { repo = "superradcompany/microsandbox", tag = "v0.8.5", sha256 = "5dc0644162ea8793f9e6e37c5162315d7b727f0adbf4019147f7734d191fdbe9", asset = "microsandbox-darwin-aarch64.tar.gz" }
+gh = { repo = "cli/cli", tag = "v2.108.0", sha256 = "1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509", asset = "gh_{version}_macOS_arm64.zip" }
+
+["linux/arm64"]
+mise = { repo = "jdx/mise", tag = "v2026.12.7", sha256 = "c62afb6a98df20fb9c874c69df6deea0e22390a47e3f5360c1a8977741307740", asset = "mise-v{version}-linux-arm64" }
+msb = { repo = "superradcompany/microsandbox", tag = "v0.8.5", sha256 = "ecdaee4176898c22770769d346ad8710eb9b0b68afd643df1bd6a29b1cea281d", asset = "microsandbox-linux-aarch64.tar.gz" }
+gh = { repo = "cli/cli", tag = "v2.108.0", sha256 = "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02", asset = "gh_{version}_linux_arm64.tar.gz" }
+
+["linux/x86_64"]
+mise = { repo = "jdx/mise", tag = "v2026.12.7", sha256 = "76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d", asset = "mise-v{version}-linux-x64" }
+msb = { repo = "superradcompany/microsandbox", tag = "v0.8.5", sha256 = "2c1148cdc22d158a12e825fa597dda43234cce50d86134ed1f6d6ab23f630a2b", asset = "microsandbox-linux-x86_64.tar.gz" }
+gh = { repo = "cli/cli", tag = "v2.108.0", sha256 = "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e", asset = "gh_{version}_linux_amd64.tar.gz" }

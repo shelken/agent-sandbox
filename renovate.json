@@ -15,6 +15,15 @@
   "customManagers": [
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^bootstrap\\.toml$/"],
+      "matchStrings": [
+        "repo = \"(?<depName>[\\w.-]+/[\\w.-]+)\", tag = \"(?<currentValue>v\\d+\\.\\d+\\.\\d+)\", sha256 = \"(?<currentDigest>[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": [
         "/^image\\/Dockerfile$/"
       ],

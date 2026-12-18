@@ -1,6 +1,6 @@
 # 路线图
 
-当前：**P1.2a 已实现，待跨机验收**（追踪 [#21](https://github.com/shelken/agent-sandbox/issues/21)）；P0 已完成（[#1](https://github.com/shelken/agent-sandbox/issues/1)）
+当前：**P1.2 已实现，待跨机验收**（追踪 [#21](https://github.com/shelken/agent-sandbox/issues/21)）；P0 已完成（[#1](https://github.com/shelken/agent-sandbox/issues/1)）
 
 ## P0：统一运行时与无 Nix Apple Silicon 闭环
 
@@ -12,8 +12,8 @@
 ## P1：接入另一台机器（[#21](https://github.com/shelken/agent-sandbox/issues/21)）
 
 - [x] P1.1：多架构 Guest 镜像（`linux/arm64` + `linux/amd64`）与不可变 multi-arch 摘要锁定（[#22](https://github.com/shelken/agent-sandbox/pull/22)、[#23](https://github.com/shelken/agent-sandbox/pull/23)）
-- [x] P1.2a：SSH 只读探活（不可达 / 未部署 / 异常 / 可接单），派发前检查协议与任务所需工具
-- [ ] P1.2b：确认后自动补齐远端 `sb`、`msb` 和 PR 所需的 `gh`，校验版本与摘要
+- [x] P1.2a：SSH 只读探活（不可达 / 未部署 / 异常 / 可接单），派发前检查协议与任务所需工具（[#25](https://github.com/shelken/agent-sandbox/pull/25)）
+- [x] P1.2b：`sb up --node` 与交互式派发确认后按需补齐 `mise`、`sb`、`msb` 和 PR 所需的 `gh`，校验 SHA-256 并执行远端 `sb doctor`，首次任务再启动 VM
 - [ ] P1.3：远端零落盘运行时下发（本机规则、无凭据通用快照、`git`/`gh`/`msb` 内存凭据）
 - [ ] P1.4：跨机验收 `report` 与 `pr`，核对并发、VM 生命周期与凭据残留
 
