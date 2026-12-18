@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::bail;
 use crate::error::{Result, SbError};
 
-pub const DEFAULT_IMAGE: &str = "ghcr.io/shelken/agent-sandbox/guest@sha256:72ef569509d5a386f3f906c00bdf45e9d2faac74adac4daa31ede17d5e642a7b";
+pub const DEFAULT_IMAGE: &str = "ghcr.io/shelken/agent-sandbox/guest@sha256:83802fb0f926a5bfe49ff49efda65277c3b274a6aa8d76f8b8a59668fafea51c";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawVolume {
