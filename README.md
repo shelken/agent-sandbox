@@ -20,10 +20,12 @@
 
 ## 快速上手
 
-1. 安装 `microsandbox` 并确认环境就绪
+1. 安装 `sb` 与 `microsandbox` 并确认环境就绪
 
    ```bash
+   mise use -g github:shelken/agent-sandbox
    mise use -g microsandbox
+   sb --version
    sb doctor
    ```
 

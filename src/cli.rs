@@ -20,6 +20,7 @@ use crate::util::{SigintGuard, output_detail, random_u64};
 #[derive(Parser)]
 #[command(
     name = "sb",
+    version,
     about = "基于 microsandbox 的宿主沙箱管理 CLI",
     subcommand_required = true,
     arg_required_else_help = true
