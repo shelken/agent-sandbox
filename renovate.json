@@ -19,7 +19,7 @@
         "/^image\\/Dockerfile$/"
       ],
       "matchStrings": [
-        "ARG MISE_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\s+ARG MISE_SHA256=(?<currentDigest>[a-f0-9]{64})"
+        "ARG MISE_(?:ARM64|AMD64)_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\s+ARG MISE_(?:ARM64|AMD64)_SHA256=(?<currentDigest>[a-f0-9]{64})"
       ],
       "depNameTemplate": "jdx/mise",
       "datasourceTemplate": "github-release-attachments",
