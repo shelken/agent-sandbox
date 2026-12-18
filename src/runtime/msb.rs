@@ -253,18 +253,44 @@ impl<'a> Msb<'a> {
         Ok(command.output()?)
     }
 
-    pub fn inspect(&self, name: &str) -> Result<Option<MsbInspect>> {
+    fn inspect_output(&self, name: &str) -> Result<Option<Output>> {
         let _ = self.bin()?;
         let (_, explicit) = self.config_path();
         // 未显式指定 msb_config 且 MSB_HOME 尚未创建时，跳过调用 msb inspect，避免只读查询建出空 db 目录
         if !explicit && !Path::new(&self.cfg.msb_home).is_dir() {
             return Ok(None);
         }
-        let output = self.capture(["inspect", name, "--format", "json"])?;
+        Ok(Some(self.capture(["inspect", name, "--format", "json"])?))
+    }
+
+    pub fn inspect(&self, name: &str) -> Result<Option<MsbInspect>> {
+        let Some(output) = self.inspect_output(name)? else {
+            return Ok(None);
+        };
         if !output.status.success() {
             return Ok(None);
         }
         Ok(serde_json::from_slice(&output.stdout).ok())
+    }
+
+    pub(super) fn inspect_for_probe(&self, name: &str) -> Result<Option<MsbInspect>> {
+        let Some(output) = self.inspect_output(name)? else {
+            return Ok(None);
+        };
+        if !output.status.success() {
+            // inspect 的非零退出码同时表示 VM 不存在和运行时故障。
+            let list = self.capture(["list", "--quiet"])?;
+            let names = String::from_utf8_lossy(&list.stdout);
+            if list.status.success() && !names.lines().any(|line| line.trim() == name) {
+                return Ok(None);
+            }
+            bail!("msb inspect 失败: {}", crate::util::output_detail(&output));
+        }
+        let state: MsbInspect = serde_json::from_slice(&output.stdout)?;
+        if state.status.is_empty() {
+            bail!("msb inspect 未返回 VM 状态");
+        }
+        Ok(Some(state))
     }
 
     pub fn must(

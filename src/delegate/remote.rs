@@ -9,7 +9,7 @@ use crate::bail;
 use crate::error::Result;
 use crate::util::{output_detail, shell_quote};
 
-const REMOTE_PATH_EXPORT: &str = "export PATH=\"$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-$(id -un)}/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:$HOME/.local/share/mise/shims:$PATH\"";
+pub(super) const REMOTE_PATH_EXPORT: &str = "export PATH=\"$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-$(id -un)}/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"";
 
 pub fn local_short_hostname() -> String {
     let mut buffer = [0 as libc::c_char; 256];
@@ -31,7 +31,8 @@ pub fn remote_sb_command(args: impl IntoIterator<Item = impl AsRef<str>>) -> Str
         .map(|arg| shell_quote(arg.as_ref()))
         .collect::<Vec<_>>()
         .join(" ");
-    format!("{REMOTE_PATH_EXPORT}; exec sb {quoted}")
+    let script = format!("{REMOTE_PATH_EXPORT}; exec sb {quoted}");
+    format!("sh -c {}", shell_quote(&script))
 }
 
 pub fn run_remote_sb(
@@ -40,10 +41,19 @@ pub fn run_remote_sb(
     input_text: Option<&str>,
     ssh_options: &[&str],
 ) -> Result<Output> {
+    run_ssh(node, &remote_sb_command(sb_args), input_text, ssh_options)
+}
+
+pub(super) fn run_ssh(
+    node: &str,
+    script: &str,
+    input_text: Option<&str>,
+    ssh_options: &[&str],
+) -> Result<Output> {
     let mut command = Command::new("ssh");
     command.arg("-o").arg("BatchMode=yes");
     command.args(ssh_options);
-    command.arg(node).arg(remote_sb_command(sb_args));
+    command.arg("--").arg(node).arg(script);
     command.stdin(if input_text.is_some() {
         Stdio::piped()
     } else {
