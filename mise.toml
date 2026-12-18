@@ -3,9 +3,14 @@ description = "首次环境初始化"
 run = "prek install"
 
 [tasks.test]
-description = "运行宿主 CLI 测试"
+description = "运行宿主 CLI 契约测试"
 run = "cargo test"
 
-[tasks.flake-check]
-description = "运行 Nix Flake 校验"
-run = "nix flake check --print-build-logs"
+[tasks.lint]
+description = "运行格式化、Clippy 与 ast-grep 检查"
+run = """
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+ast-grep test --skip-snapshot-tests
+ast-grep scan .github/workflows
+"""

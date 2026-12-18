@@ -6,9 +6,6 @@
     "* 0-3 * * 1"
   ],
   "automerge": false,
-  "nix": {
-    "enabled": true
-  },
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
@@ -37,10 +34,6 @@
     {
       "matchManagers": ["dockerfile"],
       "dependencyDashboardCategory": "Guest 镜像"
-    },
-    {
-      "matchManagers": ["nix"],
-      "dependencyDashboardCategory": "Nix"
     },
     {
       "matchManagers": ["github-actions"],

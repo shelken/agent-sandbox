@@ -12,16 +12,46 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  AST_GREP_VERSION: '0.51.4'
+  AST_GREP_SHA256: 'd45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1'
+
 jobs:
-  flake-check:
-    runs-on: ubuntu-latest
+  test-and-lint:
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
 
-      - name: Run flake check
-        run: nix flake check --print-build-logs
+      - name: Install prebuilt ast-grep
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/tools/bin"
+          mkdir -p "$bin_dir"
+          archive="$RUNNER_TEMP/ast-grep.zip"
+          curl -fsSL "https://github.com/ast-grep/ast-grep/releases/download/${AST_GREP_VERSION}/app-x86_64-unknown-linux-gnu.zip" -o "$archive"
+          echo "${AST_GREP_SHA256}  $archive" | sha256sum -c -
+          unzip -oq "$archive" -d "$bin_dir"
+          chmod +x "$bin_dir"/*
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
+      - name: Check formatting and clippy
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Run contract tests
+        run: cargo test --locked
+
+      - name: Run ast-grep lint
+        run: |
+          ast-grep test --skip-snapshot-tests
+          ast-grep scan .github/workflows

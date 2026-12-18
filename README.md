@@ -1,39 +1,67 @@
 # agent-sandbox
 
-基于 [microsandbox](https://github.com/superradcompany/microsandbox) 的单主 VM Agent 沙箱 CLI（`sb`）、guest 隔离运行时与远端委派执行器。
+基于 [microsandbox](https://github.com/superradcompany/microsandbox) 的单主 VM Agent 沙箱 CLI（`sb`）、guest 隔离运行时与远端委派执行器
 
 ## 功能
 
-- **单主 VM + 多执行上下文**（`sb up/down/rm/status/sync/plan/trust/run/shell`）：按项目 `.sandbox.yaml` 授予额外路径、临时导入文件与私网白名单，guest 内用 `bubblewrap` + 独立网络/PID 命名空间隔离。
-- **远端任务委派**（`sb delegate run/wait/ls/log`）：经 SSH 将任务派发到执行节点后台沙箱运行，支持 `pr`（自动 push + `gh pr create`）与 `report`（只读结构化输出）双模式。
-- **节点总览与清理**（`sb nodes`、`sb gc`）：汇总本机与远端节点的 VM、委派任务与磁盘占用，清理过期任务与未引用 bare 仓库缓存。
+- **单主 VM + 多执行上下文**（`sb up/down/rm/status/sync/plan/trust/run/shell`）：按项目 `.sandbox.yaml` 授予额外路径、临时导入文件与私网白名单，guest 内用 `bubblewrap` 与独立网络/PID 命名空间隔离
+- **远端任务委派**（`sb delegate run/wait/ls/log`）：经 SSH 将任务派发到执行节点后台沙箱运行，支持 `pr`（自动 push + `gh pr create`）与 `report`（只读结构化输出）双模式
+- **节点总览与清理**（`sb nodes`、`sb gc`）：汇总本机与远端节点的 VM、委派任务与磁盘占用，清理过期任务与未引用 bare 仓库缓存
 
 ## 布局
 
-- `flake.nix`：对外导出 `lib.mkSb`、`lib.guest`、`packages.<system>.sb` 与 `checks.<system>.host-tests`
-- `py/sb/`：宿主 Python CLI（仅用标准库）
-- `py/test_*.py`：离线单元测试与集成测试（基于 fake `msb`/`ssh`/`gh`）
+- `src/`：单文件 Rust 宿主 CLI，编译期通过 `include_str!` 嵌入全部 `guest/*.sh` 脚本
+- `tests/contracts.rs`：宿主契约测试与隔离边界集成测试
 - `guest/`：guest 侧隔离脚本（`launcher.sh`、`plan.sh`、`netns.sh`、`registry.sh`、`layout.sh`、`guest-status.sh`、`sync-guest.sh`）
-- `skills/sb-delegate/`：宿主 Agent 调用 `sb delegate` / `sb nodes` / `sb gc` 的技能定义
-- `e2e/smoke.sh`：一次性 `MSB_HOME` 端到端冒烟测试
+- `image/`：Debian slim 基础镜像构建文件
+- `lint/`：`ast-grep` 工作流规则与测试
+- `skills/sb-delegate/`：宿主 Agent 调用 `sb delegate`、`sb nodes`、`sb gc` 的技能定义
+- `e2e/smoke.sh`：一次性 `MSB_HOME` 端到端隔离冒烟脚本
 
-## 作为 Flake Input 接入
+## 快速上手
 
-```nix
-{
-  inputs.agent-sandbox = {
-    url = "github:shelken/agent-sandbox";
-    inputs.nixpkgs.follows = "nixpkgs";
-  };
-}
-```
+1. 安装 `microsandbox` 并确认环境就绪
 
-宿主配置通过 `inputs.agent-sandbox.lib.mkSb { inherit pkgs sbConfig; }` 生成带绑定配置的 `sb` 可执行文件，guest 脚本路径通过 `inputs.agent-sandbox.lib.guest.*` 读取。
+   ```bash
+   mise use -g microsandbox
+   sb doctor
+   ```
+
+2. 按需在 `$XDG_CONFIG_HOME/sb/config.yaml`（默认 `~/.config/sb/config.yaml`，可用 `SB_CONFIG` 覆盖）配置能力上限
+
+   ```yaml
+   cpus: 4
+   memory: "8G"
+   mount_roots:
+     - ~/workspace
+   network:
+     policy: public
+     allow:
+       - public
+       - dns
+       - private
+   ```
+
+   | 配置项 | 默认值 | 说明 |
+   | --- | --- | --- |
+   | `cpus` / `memory` | `4` / `"8G"` | 主 VM 规格上限 |
+   | `mount_roots` | `["~/workspace"]` | 允许挂载进沙箱的项目根目录列表 |
+   | `msb_home` | `~/Data/sandboxes/msb` | `msb` 状态、审批与运行时目录 |
+   | `mise.host_dir` | `~/Data/sandboxes/mise/<arch>-linux` | 宿主机共享 Linux `mise` 工具缓存层 |
+   | `delegate.default_node` | `"local"` | `sb delegate` 默认执行节点 |
+
+3. 启动主 VM 并在项目目录内运行命令
+
+   ```bash
+   sb up
+   sb run git status
+   ```
 
 ## 开发与测试
 
 ```bash
 mise trust && mise run setup   # 安装 prek git hook
-mise run test                  # 运行全部宿主单测与集成测试
-nix flake check                # Nix 沙箱内运行全量测试
+mise run test                  # 运行契约测试
+mise run lint                  # 运行 fmt、clippy 与 ast-grep 检查
+cargo build --release          # 编译单文件发布产物 target/release/sb
 ```
