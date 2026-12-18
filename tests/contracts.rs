@@ -975,3 +975,245 @@ fn batch_regression_gc_permissions_private_tempfile_timeout_and_cli_exit_codes()
         1
     );
 }
+
+#[test]
+fn remote_node_probe_classification_and_bootstrap_contract() {
+    use sb::delegate::bootstrap::{
+        BootstrapPlan, GH_VERSION, MISE_SHA256_DARWIN_ARM64, MISE_SHA256_LINUX_ARM64,
+        MISE_SHA256_LINUX_X64, MSB_VERSION, RemotePlatform, RemoteProbe, SB_VERSION,
+    };
+
+    // 1. 三平台补齐脚本：固定版本 + SHA-256、零 sudo、POSIX sh -n 通过、已有工具跳过
+    for (os, arch, expected_platform, expected_sha) in [
+        (
+            "Darwin",
+            "arm64",
+            RemotePlatform::DarwinArm64,
+            MISE_SHA256_DARWIN_ARM64,
+        ),
+        (
+            "Linux",
+            "aarch64",
+            RemotePlatform::LinuxArm64,
+            MISE_SHA256_LINUX_ARM64,
+        ),
+        (
+            "Linux",
+            "x86_64",
+            RemotePlatform::LinuxX86_64,
+            MISE_SHA256_LINUX_X64,
+        ),
+    ] {
+        let probe = RemoteProbe::parse(&format!(
+            "os={os}\narch={arch}\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=ok\n"
+        ));
+        let plan = BootstrapPlan::from_probe(&probe).expect("应生成补齐计划");
+        assert_eq!(plan.platform, expected_platform);
+        assert!(plan.install_mise && plan.install_sb && plan.install_msb && plan.install_gh);
+        let script = plan.build_script();
+        assert!(script.contains(expected_sha));
+        assert!(script.contains(&format!("github:shelken/agent-sandbox@{SB_VERSION}")));
+        assert!(script.contains(&format!("microsandbox@{MSB_VERSION}")));
+        assert!(script.contains(&format!("gh@{GH_VERSION}")));
+        assert!(script.contains("MISE_MINIMUM_RELEASE_AGE=0"));
+        assert!(!script.contains("sudo"), "自动补齐脚本严禁包含 sudo");
+
+        let syntax = Command::new("sh")
+            .arg("-n")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child.stdin.take().unwrap().write_all(script.as_bytes())?;
+                child.wait()
+            })
+            .unwrap();
+        assert!(syntax.success(), "补齐脚本应通过 sh -n 语法检查");
+    }
+
+    // 已有 mise/gh/sb 时只补缺 msb
+    let partial = RemoteProbe::parse(
+        "os=Linux\narch=x86_64\nsb=/home/u/.local/share/mise/shims/sb\nmsb=\nmise=/usr/local/bin/mise\ngit=/usr/bin/git\ngh=/usr/bin/gh\ncurl=/usr/bin/curl\nkvm=ok\n",
+    );
+    let partial_plan = BootstrapPlan::from_probe(&partial).unwrap();
+    assert!(!partial_plan.install_mise);
+    assert!(!partial_plan.install_sb);
+    assert!(partial_plan.install_msb);
+    assert!(!partial_plan.install_gh);
+    let partial_script = partial_plan.build_script();
+    assert!(!partial_script.contains("curl -fsSL"));
+    assert!(partial_script.contains(&format!("microsandbox@{MSB_VERSION}")));
+
+    // 2. 通过假 ssh 二进制端到端验证 sb nodes 四态分级、--debug 与非交互 sb up --node
+    let tmp = TempDir::new("p1-2-probe");
+    let home = tmp.path().join("home");
+    let xdg = tmp.path().join("xdg");
+    let fake_bin = tmp.path().join("bin");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(xdg.join("sb")).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+
+    let cfg_path = xdg.join("sb/config.yaml");
+    fs::write(
+        &cfg_path,
+        "mount_roots:\n  - ~/workspace\ndelegate:\n  nodes:\n    - down-host\n    - bare-linux\n    - nokvm-linux\n    - bad-arch\n    - ready-mac\n",
+    )
+    .unwrap();
+
+    let fake_ssh = fake_bin.join("ssh");
+    fs::write(
+        &fake_ssh,
+        r#"#!/bin/sh
+set -eu
+host=""
+cmd=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    *)
+      if [ -z "$host" ]; then
+        host="$1"
+      else
+        cmd="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+case "$host" in
+  down-host)
+    echo "ssh: connect to host down-host port 22: Operation timed out" >&2
+    exit 255
+    ;;
+  bare-linux)
+    if printf '%s' "$cmd" | grep -q 'uname -s'; then
+      printf 'os=Linux\narch=x86_64\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=ok\n'
+      exit 0
+    fi
+    echo "unexpected remote command on bare-linux: $cmd" >&2
+    exit 99
+    ;;
+  nokvm-linux)
+    printf 'os=Linux\narch=x86_64\nsb=\nmsb=\nmise=/usr/bin/mise\ngit=/usr/bin/git\ngh=/usr/bin/gh\ncurl=/usr/bin/curl\nkvm=no_perm\n'
+    exit 0
+    ;;
+  bad-arch)
+    printf 'os=Darwin\narch=x86_64\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=na\n'
+    exit 0
+    ;;
+  ready-mac)
+    if printf '%s' "$cmd" | grep -q '_node'; then
+      printf '{"node":"ready-mac","reachable":true,"vm":{"vm_name":"sb-main","status":"Running","cpus":"4","memory":"8G","vm_fingerprint":"abc","current_fingerprint":"abc","ceiling_match":"consistent","busy_contexts":0,"busy_label":"idle","missing_tools":[],"missing_label":"无"},"delegate":{"root_dir":"/tmp","tasks_total":2,"tasks_running":1,"tasks_failed":0,"worktrees":1},"disk":{"tasks_bytes":1024,"repos_bytes":2048,"msb_home_bytes":4096,"mise_layer_bytes":8192}}\n'
+      exit 0
+    fi
+    printf 'os=Darwin\narch=arm64\nsb=/opt/bin/sb\nmsb=/opt/bin/msb\nmise=/opt/bin/mise\ngit=/usr/bin/git\ngh=/opt/bin/gh\ncurl=/usr/bin/curl\nkvm=na\nsb_ver=sb 0.1.0\n'
+    exit 0
+    ;;
+  *)
+    echo "unknown host $host" >&2
+    exit 1
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let nodes_json = Command::new(SB_BIN)
+        .args(["--debug", "nodes", "--json"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("PATH", &path_env)
+        .env_remove("SB_CONFIG")
+        .output()
+        .unwrap();
+    assert!(
+        nodes_json.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&nodes_json.stderr)
+    );
+    let debug_stderr = String::from_utf8_lossy(&nodes_json.stderr);
+    assert!(debug_stderr.contains("[sb:debug] probe "));
+    assert!(debug_stderr.contains("probe.state"));
+
+    let rows: Vec<Value> = serde_json::from_slice(&nodes_json.stdout).unwrap();
+    let find = |name: &str| -> &Value {
+        rows.iter()
+            .find(|item| item["node"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing node {name} in {rows:?}"))
+    };
+    assert_eq!(find("down-host")["state"], "unreachable");
+    assert_eq!(find("down-host")["reachable"], false);
+    assert_eq!(find("bare-linux")["state"], "not_deployed");
+    assert_eq!(find("bare-linux")["platform"], "linux/x86_64");
+    assert_eq!(
+        find("bare-linux")["missing_tools"],
+        json!(["mise", "sb", "msb", "gh"])
+    );
+    assert_eq!(find("nokvm-linux")["state"], "unhealthy");
+    assert!(
+        find("nokvm-linux")["fix_hint"]
+            .as_str()
+            .unwrap()
+            .contains("usermod -aG kvm")
+    );
+    assert_eq!(find("bad-arch")["state"], "unhealthy");
+    assert_eq!(find("ready-mac")["state"], "ready");
+    assert_eq!(find("ready-mac")["platform"], "darwin/arm64");
+    assert_eq!(find("ready-mac")["vm"]["status"], "Running");
+
+    // 表格模式应打印 STATE / PLATFORM 且将异常提示输出到 stderr
+    let nodes_table = Command::new(SB_BIN)
+        .args(["nodes"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("PATH", &path_env)
+        .env_remove("SB_CONFIG")
+        .output()
+        .unwrap();
+    assert!(nodes_table.status.success());
+    let table_out = String::from_utf8_lossy(&nodes_table.stdout);
+    assert!(table_out.contains("STATE") && table_out.contains("PLATFORM"));
+    assert!(table_out.contains("not_deployed") && table_out.contains("unhealthy"));
+    let table_err = String::from_utf8_lossy(&nodes_table.stderr);
+    assert!(table_err.contains("sb up --node bare-linux"));
+    assert!(table_err.contains("usermod -aG kvm"));
+
+    // 非交互环境下 sb up --node bare-linux 拒绝静默安装并给出明确指引
+    let up_non_tty = Command::new(SB_BIN)
+        .args(["up", "--node", "bare-linux"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("PATH", &path_env)
+        .env_remove("SB_CONFIG")
+        .output()
+        .unwrap();
+    assert!(!up_non_tty.status.success());
+    let up_err = String::from_utf8_lossy(&up_non_tty.stderr);
+    assert!(up_err.contains("非交互环境无法确认安装"), "stderr={up_err}");
+    assert!(
+        up_err.contains("sb up --node bare-linux"),
+        "stderr={up_err}"
+    );
+
+    // sb up --node ready-mac 直接返回成功（零重装）
+    let up_ready = Command::new(SB_BIN)
+        .args(["up", "--node", "ready-mac"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("PATH", &path_env)
+        .env_remove("SB_CONFIG")
+        .output()
+        .unwrap();
+    assert!(
+        up_ready.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&up_ready.stderr)
+    );
+}

@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,16 +10,16 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::config::Config;
 use crate::error::Result;
+use crate::obs::Tracer;
 use crate::runtime::locks::{FileLock, LockError};
 use crate::runtime::msb::Msb;
 use crate::runtime::{self, StatusData};
-use crate::util::{non_empty_or_dash, output_detail, parse_iso_timestamp, real_path};
+use crate::util::{non_empty_or_dash, parse_iso_timestamp, real_path};
 
+use super::bootstrap::{local_platform_label, probe_remote_node};
 use super::model::{TaskMeta, iter_local_tasks, lock_path, repo_cache_path, tasks_root};
 use super::parse_nonneg_f64;
-use super::remote::{
-    fetch_remote_json, format_table, is_local_node, local_short_hostname, run_remote_sb,
-};
+use super::remote::{fetch_remote_json, format_table, is_local_node, local_short_hostname};
 
 #[derive(Args)]
 pub struct NodesArgs {
@@ -81,10 +82,41 @@ pub struct DiskStats {
     pub mise_layer_bytes: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeState {
+    #[default]
+    Ready,
+    NotDeployed,
+    Unhealthy,
+    Unreachable,
+}
+
+impl fmt::Display for NodeState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Ready => "ready",
+            Self::NotDeployed => "not_deployed",
+            Self::Unhealthy => "unhealthy",
+            Self::Unreachable => "unreachable",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeStatus {
     pub node: String,
     pub reachable: bool,
+    #[serde(default)]
+    pub state: NodeState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default)]
@@ -98,11 +130,60 @@ pub struct NodeStatus {
 }
 
 impl NodeStatus {
-    fn unreachable(node: &str, error: String) -> Self {
+    pub fn unreachable(node: &str, error: String) -> Self {
         Self {
             node: node.to_string(),
             reachable: false,
+            state: NodeState::Unreachable,
+            platform: None,
+            detail: Some(error.clone()),
+            fix_hint: None,
+            missing_tools: Vec::new(),
             error: Some(error),
+            vm: None,
+            vm_error: None,
+            delegate: None,
+            disk: None,
+        }
+    }
+
+    pub fn not_deployed(
+        node: &str,
+        platform: String,
+        missing_tools: Vec<String>,
+        detail: String,
+    ) -> Self {
+        Self {
+            node: node.to_string(),
+            reachable: true,
+            state: NodeState::NotDeployed,
+            platform: Some(platform),
+            detail: Some(detail),
+            fix_hint: Some(format!("sb up --node {node}")),
+            missing_tools,
+            error: None,
+            vm: None,
+            vm_error: None,
+            delegate: None,
+            disk: None,
+        }
+    }
+
+    pub fn unhealthy(
+        node: &str,
+        platform: Option<String>,
+        detail: String,
+        fix_hint: Option<String>,
+    ) -> Self {
+        Self {
+            node: node.to_string(),
+            reachable: true,
+            state: NodeState::Unhealthy,
+            platform,
+            detail: Some(detail.clone()),
+            fix_hint,
+            missing_tools: Vec::new(),
+            error: Some(detail),
             vm: None,
             vm_error: None,
             delegate: None,
@@ -220,33 +301,38 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
         msb_home_bytes: dir_size_bytes(Path::new(&cfg.msb_home)),
         mise_layer_bytes: dir_size_bytes(Path::new(&cfg.mise_host_dir)),
     };
+    let msb_available = msb.bin().is_ok();
+    let (state, detail, fix_hint, missing_tools) = if !msb_available {
+        (
+            NodeState::NotDeployed,
+            Some("缺少 msb".to_string()),
+            Some("sb up".to_string()),
+            vec!["msb".to_string()],
+        )
+    } else if let Some(error) = &vm_error {
+        (
+            NodeState::Unhealthy,
+            Some(error.clone()),
+            Some("sb doctor".to_string()),
+            Vec::new(),
+        )
+    } else {
+        (NodeState::Ready, None, None, Vec::new())
+    };
     Ok(NodeStatus {
         node: node_name.to_string(),
         reachable: true,
+        state,
+        platform: Some(local_platform_label()),
+        detail,
+        fix_hint,
+        missing_tools,
         error: None,
         vm,
         vm_error,
         delegate: Some(delegate),
         disk: Some(disk),
     })
-}
-
-fn query_remote_node(node: &str) -> NodeStatus {
-    let output = match run_remote_sb(node, ["_node", "status"], None, &["-o", "ConnectTimeout=5"]) {
-        Ok(output) => output,
-        Err(error) => return NodeStatus::unreachable(node, error.to_string()),
-    };
-    if !output.status.success() {
-        return NodeStatus::unreachable(node, output_detail(&output));
-    }
-    match serde_json::from_slice::<NodeStatus>(&output.stdout) {
-        Ok(mut status) => {
-            status.node = node.to_string();
-            status.reachable = true;
-            status
-        }
-        Err(error) => NodeStatus::unreachable(node, format!("无效 JSON: {error}")),
-    }
 }
 
 fn find_bare_repos(repos_root: &Path) -> Vec<PathBuf> {
@@ -447,7 +533,7 @@ pub fn gc_local(
     })
 }
 
-pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
+pub fn cmd_nodes(cfg: &Config, msb: &Msb, tracer: &Tracer, args: NodesArgs) -> Result<i32> {
     let NodesArgs {
         node: target_node,
         json: as_json,
@@ -472,9 +558,9 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
         .iter()
         .map(|node| {
             if is_local_node(node) {
-                collect_local_node(cfg, msb, node)
+                tracer.span("probe", node, || collect_local_node(cfg, msb, node))
             } else {
-                Ok(query_remote_node(node))
+                Ok(probe_remote_node(node, tracer).0)
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -485,14 +571,26 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
     }
 
     let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     for item in &results {
         let name = item.node.clone();
-        if !item.reachable {
-            let mut row = vec![name.clone(), "no".to_string()];
+        let state_label = item.state.to_string();
+        let platform = item.platform.as_deref().unwrap_or("-").to_string();
+        if item.state != NodeState::Ready {
+            let mut row = vec![name.clone(), state_label.clone(), platform];
             row.extend(std::iter::repeat_n("-".to_string(), 6));
             rows.push(row);
-            if let Some(error) = item.error.as_deref().filter(|error| !error.is_empty()) {
-                eprintln!("[sb] 节点 {name} 不可达: {error}");
+            let reason = item
+                .detail
+                .as_deref()
+                .or(item.error.as_deref())
+                .filter(|value| !value.is_empty());
+            if let Some(reason) = reason {
+                let mut note = format!("[sb] 节点 {name} ({state_label}): {reason}");
+                if let Some(hint) = item.fix_hint.as_deref().filter(|value| !value.is_empty()) {
+                    note.push_str(&format!(" | 建议: {hint}"));
+                }
+                notes.push(note);
             }
             continue;
         }
@@ -523,7 +621,8 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
         };
         rows.push(vec![
             name,
-            "yes".to_string(),
+            state_label,
+            platform,
             vm_status,
             spec,
             context,
@@ -537,7 +636,8 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
         format_table(
             &[
                 "NODE",
-                "REACHABLE",
+                "STATE",
+                "PLATFORM",
                 "VM",
                 "SPEC",
                 "CTX",
@@ -548,6 +648,9 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
             &rows
         )
     );
+    for note in notes {
+        eprintln!("{note}");
+    }
     Ok(0)
 }
 

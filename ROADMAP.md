@@ -1,6 +1,6 @@
 # 路线图
 
-当前：**P1.2 进行中**（追踪 [#21](https://github.com/shelken/agent-sandbox/issues/21)）；P0 已完成（[#1](https://github.com/shelken/agent-sandbox/issues/1)）
+当前：**P1.3 进行中**（追踪 [#21](https://github.com/shelken/agent-sandbox/issues/21)）；P0 已完成（[#1](https://github.com/shelken/agent-sandbox/issues/1)）
 
 ## P0：统一运行时与无 Nix Apple Silicon 闭环
 
@@ -12,7 +12,7 @@
 ## P1：接入另一台机器（[#21](https://github.com/shelken/agent-sandbox/issues/21)）
 
 - [x] P1.1：多架构 Guest 镜像（`linux/arm64` + `linux/amd64`）与不可变 multi-arch 摘要锁定（[#22](https://github.com/shelken/agent-sandbox/pull/22)）
-- [ ] P1.2：SSH 探活分级（不可达 / 未部署 / 异常 / 可接单）与确认后自动补齐远端 `sb`/`msb`/`gh`
+- [x] P1.2：SSH 探活分级（不可达 / 未部署 / 异常 / 可接单）与确认后自动补齐远端 `sb`/`msb`/`gh`
 - [ ] P1.3：远端零落盘运行时下发（本机规则、无凭据通用快照、`git`/`gh`/`msb` 内存凭据）与跨机闭环验收
 
 ## P2：自动分发（待讨论）

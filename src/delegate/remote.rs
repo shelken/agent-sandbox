@@ -1,5 +1,6 @@
 use std::ffi::CStr;
-use std::io::Write;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
@@ -7,9 +8,9 @@ use serde::de::DeserializeOwned;
 
 use crate::bail;
 use crate::error::Result;
-use crate::util::{output_detail, shell_quote};
+use crate::util::{exit_code, output_detail, shell_quote};
 
-const REMOTE_PATH_EXPORT: &str = "export PATH=\"$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-$(id -un)}/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:$HOME/.local/share/mise/shims:$PATH\"";
+pub const REMOTE_PATH_EXPORT: &str = "export PATH=\"$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-$(id -un)}/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:$PATH\"";
 
 pub fn local_short_hostname() -> String {
     let mut buffer = [0 as libc::c_char; 256];
@@ -34,16 +35,16 @@ pub fn remote_sb_command(args: impl IntoIterator<Item = impl AsRef<str>>) -> Str
     format!("{REMOTE_PATH_EXPORT}; exec sb {quoted}")
 }
 
-pub fn run_remote_sb(
+pub fn run_remote_shell(
     node: &str,
-    sb_args: impl IntoIterator<Item = impl AsRef<str>>,
+    script: &str,
     input_text: Option<&str>,
     ssh_options: &[&str],
 ) -> Result<Output> {
     let mut command = Command::new("ssh");
     command.arg("-o").arg("BatchMode=yes");
     command.args(ssh_options);
-    command.arg(node).arg(remote_sb_command(sb_args));
+    command.arg(node).arg(script);
     command.stdin(if input_text.is_some() {
         Stdio::piped()
     } else {
@@ -66,6 +67,32 @@ pub fn run_remote_sb(
         Ok(output) => Ok(output),
         Err(error) => bail!("无法执行 ssh 连接节点 {node}: {error}"),
     }
+}
+
+pub fn run_remote_shell_to_stderr(node: &str, script: &str, ssh_options: &[&str]) -> Result<i32> {
+    let stderr_dup = io::stderr().as_fd().try_clone_to_owned()?;
+    let mut command = Command::new("ssh");
+    command.arg("-o").arg("BatchMode=yes");
+    command.args(ssh_options);
+    command.arg(node).arg(script);
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::from(stderr_dup));
+    command.stderr(Stdio::inherit());
+    let status = match command.status() {
+        Ok(status) => status,
+        Err(error) => bail!("无法执行 ssh 连接节点 {node}: {error}"),
+    };
+    let rc = exit_code(&status);
+    Ok(if rc < 0 { 128 - rc } else { rc })
+}
+
+pub fn run_remote_sb(
+    node: &str,
+    sb_args: impl IntoIterator<Item = impl AsRef<str>>,
+    input_text: Option<&str>,
+    ssh_options: &[&str],
+) -> Result<Output> {
+    run_remote_shell(node, &remote_sb_command(sb_args), input_text, ssh_options)
 }
 
 pub fn fetch_remote_json<T: DeserializeOwned>(

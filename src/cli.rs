@@ -41,8 +41,14 @@ struct Cli {
 enum Command {
     /// 检查 Git、全局配置和 microsandbox 宿主环境
     Doctor,
-    /// 创建或启动主 VM，已运行且上限一致则复用
-    Up,
+    /// 创建或启动主 VM，传 --node 时探活并补齐远端节点
+    Up {
+        #[arg(
+            long,
+            help = "目标节点（默认本机；传远端节点名时自动探测并确认补齐环境）"
+        )]
+        node: Option<String>,
+    },
     /// 停止主 VM
     Down {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -345,9 +351,13 @@ pub fn run(argv: Vec<String>) -> i32 {
         let msb = Msb::new(&cfg);
         match cli.command {
             Command::Doctor => doctor(&cfg, &msb),
-            Command::Up => {
-                msb.ensure_installed()?;
-                tracer.span("vm", "ensure", || runtime::ensure(&cfg, &msb))?;
+            Command::Up { node } => {
+                if let Some(node) = node.filter(|name| !delegate::remote::is_local_node(name)) {
+                    delegate::bootstrap::ensure_remote_ready(&node, &tracer)?;
+                } else {
+                    msb.ensure_installed()?;
+                    tracer.span("vm", "ensure", || runtime::ensure(&cfg, &msb))?;
+                }
                 Ok(0)
             }
             Command::Down { args } => down(&cfg, &msb, args),
@@ -369,8 +379,8 @@ pub fn run(argv: Vec<String>) -> i32 {
                 true,
                 std::iter::once(String::from("bash")).chain(args).collect(),
             ),
-            Command::Delegate { command } => delegate::cmd_delegate(&cfg, command),
-            Command::Nodes(args) => nodes::cmd_nodes(&cfg, &msb, args),
+            Command::Delegate { command } => delegate::cmd_delegate(&cfg, &tracer, command),
+            Command::Nodes(args) => nodes::cmd_nodes(&cfg, &msb, &tracer, args),
             Command::Gc(args) => nodes::cmd_gc(&cfg, args),
             Command::InternalDelegate { command } => delegate::cmd_internal(&cfg, &msb, command),
             Command::InternalNode { command } => nodes::cmd_internal(&cfg, &msb, command),
