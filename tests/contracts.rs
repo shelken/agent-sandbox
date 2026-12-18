@@ -570,6 +570,13 @@ fn node_probe_separates_host_errors_from_transport_and_leaves_home_untouched() {
     assert_eq!(nodes[0]["state"], "unreachable");
     assert_eq!(nodes[0]["reachable"], false);
     assert!(!home.exists());
+
+    let shims = home.join(".local/share/mise/shims");
+    fs::create_dir_all(&shims).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", shims.join("msb")).unwrap();
+    let output = run(&["_node", "probe", "--brief"]);
+    let brief: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(brief["missing_tools"], json!(["git", "msb", "gh"]));
 }
 
 #[test]
@@ -602,6 +609,64 @@ fn remote_probe_contract_checks_protocol_and_delivery_requirements() {
             assert!(incompatible.require_mode(DelegateMode::Report).is_err());
         }
     }
+}
+
+#[test]
+fn remote_command_skips_stale_mise_shims_in_inherited_path() {
+    let tmp = TempDir::new("remote-path");
+    let shims = tmp.path().join(".local/share/mise/shims");
+    let bin = tmp.path().join(".local/share/sb/bin");
+    fs::create_dir_all(&shims).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", shims.join("sb")).unwrap();
+    std::os::unix::fs::symlink("/bin/echo", bin.join("sb")).unwrap();
+    let output = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(sb::delegate::remote::remote_sb_command(["selected"]))
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("USER", "nobody")
+        .env("MISE_NO_CONFIG", "1")
+        .env("MISE_OFFLINE", "true")
+        .env("PATH", format!("{}:/usr/bin:/bin", shims.display()))
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"selected\n");
+    assert!(shims.join("sb").is_symlink());
+}
+
+#[test]
+fn bootstrap_preserves_existing_files_and_validates_before_replacing_broken_link() {
+    let tmp = TempDir::new("bootstrap-link");
+    let bin = tmp.path().join(".local/share/sb/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let sb = bin.join("sb");
+    let install = || {
+        Command::new("/bin/sh")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/delegate/bootstrap.sh"
+            ))
+            .args(["sb", "1", "stdin", "invalid"])
+            .env_clear()
+            .env("HOME", tmp.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap()
+    };
+    write(&sb, "keep");
+    assert!(String::from_utf8_lossy(&install().stderr).contains("已存在但不可用"));
+    assert_eq!(fs::read_to_string(&sb).unwrap(), "keep");
+    fs::remove_file(&sb).unwrap();
+    std::os::unix::fs::symlink("/bin/echo", &sb).unwrap();
+    assert!(install().status.success());
+    fs::remove_file(&sb).unwrap();
+    let target = tmp
+        .path()
+        .join(".local/share/mise/installs/http-sb-node-sb-old/1/sb");
+    std::os::unix::fs::symlink(&target, &sb).unwrap();
+    assert!(String::from_utf8_lossy(&install().stderr).contains("SHA-256 校验失败"));
+    assert_eq!(fs::read_link(sb).unwrap(), target);
 }
 
 #[test]

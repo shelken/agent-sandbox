@@ -5,6 +5,7 @@
 ## 功能
 
 - **单主 VM + 多执行上下文**（`sb up/down/rm/status/sync/plan/trust/run/shell`）：按项目 `.sandbox.yaml` 授予额外路径、临时导入文件与私网白名单，guest 内用 `bubblewrap` 与独立网络/PID 命名空间隔离
+- **准备远端节点**（`sb up --node <host>`）：通过 SSH 检查环境，确认后补齐缺失工具并运行远端 `sb doctor`，不启动 VM
 - **远端任务委派**（`sb delegate run/wait/ls/log`）：经 SSH 将任务派发到执行节点后台沙箱运行，支持 `pr`（自动 push + `gh pr create`）与 `report`（只读结构化输出）双模式
 - **节点总览与清理**（`sb nodes`、`sb gc`）：汇总本机与远端节点的 VM、委派任务与磁盘占用，清理过期任务与未引用 bare 仓库缓存
 
@@ -59,11 +60,27 @@
    sb run git status
    ```
 
+## 接入远端节点
+
+以 SSH 别名 `worker` 为例。远端需有 Git 和虚拟化权限，Linux 用户需能读写 `/dev/kvm`。下载工具还需 `curl` 和 `sha256sum` 或 `shasum`
+
+```bash
+sb up --node worker
+sb delegate run --node worker --mode report '审查当前分支的改动'
+```
+
+也可以直接派发。首次派发缺少工具时，`sb` 会列出安装计划，默认拒绝。确认后按需安装 `mise`、`sb` 和 `msb`，校验 SHA-256 并运行检查。只有 PR 任务会提示补装 `gh`，`sb up --node` 不安装它
+
+- 已有工具按 Nix、mise 选中的版本、其他用户和系统路径、`~/.local/share/sb/bin` 的顺序查找。已有版本不兼容时，请通过原安装方式升级
+- 非交互环境或使用 `-f -` 管道输入时，缺工具会停止派发。先在终端准备节点。PR 任务还缺 `gh` 时，在终端用任务参数或 `-f <文件>` 派发并确认安装
+
 ## 开发与测试
 
 ```bash
 mise trust && mise run setup   # 安装 prek git hook
 mise run test                  # 运行契约测试
 mise run lint                  # 运行 fmt、clippy 与 ast-grep 检查
-cargo build --release          # 编译单文件发布产物 target/release/sb
+cargo build --release          # 编译优化版 target/release/sb
 ```
+
+远端缺少 `sb` 时，官方发布版从同版本 GitHub Release 下载。构建时只有 `SB_RELEASE_TAG` 与 `v<Cargo 版本>` 一致才使用该渠道。普通源码构建（包括 `cargo build --release`）需将 `SB_BOOTSTRAP_DIR` 指向目标平台的 CI 产物目录，例如同时包含 `sb-linux-x86_64.tar.gz` 和 `sb-linux-x86_64.tar.gz.sha256` 的目录。控制端在请求安装确认前校验本地归档

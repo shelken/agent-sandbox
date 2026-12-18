@@ -9,15 +9,7 @@ use crate::bail;
 use crate::error::{Result, SbError};
 use crate::util::{output_detail, shell_quote};
 
-pub(super) const REMOTE_PATH_EXPORT: &str = r#"export MISE_AUTO_INSTALL=false
-export PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-$(id -un)}/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH:$HOME/.local/share/sb/bin:$HOME/.local/share/mise/shims"
-if command -v mise >/dev/null 2>&1; then
-    for name in sb msb gh; do
-        command -v "$name" >/dev/null 2>&1 && continue
-        exe=$(mise which "$name" </dev/null 2>/dev/null) || continue
-        [ -x "$exe" ] && PATH="$PATH:${exe%/*}"
-    done
-fi"#;
+pub(super) const REMOTE_PATH_EXPORT: &str = include_str!("remote-path.sh");
 
 pub fn local_short_hostname() -> String {
     let mut buffer = [0 as libc::c_char; 256];
@@ -39,7 +31,7 @@ pub fn remote_sb_command(args: impl IntoIterator<Item = impl AsRef<str>>) -> Str
         .map(|arg| shell_quote(arg.as_ref()))
         .collect::<Vec<_>>()
         .join(" ");
-    let script = format!("{REMOTE_PATH_EXPORT}; exec sb {quoted}");
+    let script = format!("{REMOTE_PATH_EXPORT}\nexec sb {quoted}");
     format!("sh -c {}", shell_quote(&script))
 }
 

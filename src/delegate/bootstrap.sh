@@ -33,7 +33,14 @@ while [ "$#" -gt 0 ]; do
   if command -v "$tool" >/dev/null; then
     continue
   fi
-  if [ -e "$bin/$tool" ] || [ -L "$bin/$tool" ]; then
+  replace=false
+  if [ -L "$bin/$tool" ] && [ ! -e "$bin/$tool" ]; then
+    installs="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs"
+    case "$(readlink "$bin/$tool")" in
+      "$installs/http-sb-node-$tool-"*/*/"$tool") replace=true ;;
+    esac
+  fi
+  if ! "$replace" && { [ -e "$bin/$tool" ] || [ -L "$bin/$tool" ]; }; then
     echo "$bin/$tool 已存在但不可用，请检查后重试" >&2
     exit 1
   fi
@@ -72,5 +79,10 @@ while [ "$#" -gt 0 ]; do
     gh) "$root/gh" pr create --help >/dev/null ;;
     msb) "$root/msb" inspect --help >/dev/null ;;
   esac
-  ln -s "$root/$tool" "$bin/$tool"
+  if "$replace"; then
+    ln -s "$root/$tool" "$work/$tool"
+    mv -f "$work/$tool" "$bin/$tool"
+  else
+    ln -s "$root/$tool" "$bin/$tool"
+  fi
 done

@@ -223,10 +223,7 @@ fi
         return NodeStatus::failed(
             node,
             NodeState::Unhealthy,
-            format!(
-                "远端探活失败，请检查 sb 版本与配置: {}",
-                output_detail(&output)
-            ),
+            format!("远端探活失败: {}", output_detail(&output)),
         );
     }
     let status = NodeStatus::from_probe(node, &output.stdout).unwrap_or_else(|err| {

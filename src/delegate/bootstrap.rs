@@ -72,11 +72,6 @@ fn ci_archive(name: &str) -> Result<(Vec<u8>, String)> {
 }
 
 fn confirm(node: &str, platform: &str, tools: &[(&str, Asset)]) -> Result<()> {
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-        bail!(
-            "节点 {node} 缺少工具，非交互环境不会安装。请在终端运行 sb up --node {node}，PR 任务另需 gh"
-        );
-    }
     eprintln!("[sb] 节点 {node} ({platform}) 将在用户目录补齐以下工具：");
     for (tool, asset) in tools {
         let note = match *tool {
@@ -98,6 +93,14 @@ fn confirm(node: &str, platform: &str, tools: &[(&str, Asset)]) -> Result<()> {
 
 fn install(status: &NodeStatus, include_gh: bool) -> Result<()> {
     let node = &status.node;
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        if include_gh {
+            bail!(
+                "节点 {node} 缺少 PR 工具，非交互环境不会安装。请在终端用位置参数传入任务，重新派发以确认安装 gh"
+            );
+        }
+        bail!("节点 {node} 缺少工具，非交互环境不会安装。请在终端运行 sb up --node {node}");
+    }
     let platform = status
         .platform
         .as_deref()
@@ -122,24 +125,24 @@ fn install(status: &NodeStatus, include_gh: bool) -> Result<()> {
     if include_gh {
         tools.push(("gh", pins.gh));
     }
-    confirm(node, platform, &tools)?;
 
     let script = format!("{REMOTE_PATH_EXPORT}\n{INSTALL}");
     let mut command = format!("sh -c {} sb-bootstrap", shell_quote(&script));
     let mut archive = None;
-    for (tool, asset) in tools {
-        let (url, digest) = if tool == "sb" && !is_release() {
+    for (tool, asset) in &tools {
+        let (url, digest) = if *tool == "sb" && !is_release() {
             let (bytes, digest) = ci_archive(&asset.asset)?;
             archive = Some(bytes);
             ("stdin".to_string(), digest)
         } else {
-            (asset.url(), asset.sha256)
+            (asset.url(), asset.sha256.clone())
         };
         for arg in [tool, asset.tag.trim_start_matches('v'), &url, &digest] {
             command.push(' ');
             command.push_str(&shell_quote(arg));
         }
     }
+    confirm(node, platform, &tools)?;
     let output = run_ssh(
         node,
         &command,
