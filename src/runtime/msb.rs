@@ -254,6 +254,12 @@ impl<'a> Msb<'a> {
     }
 
     pub fn inspect(&self, name: &str) -> Result<Option<MsbInspect>> {
+        let _ = self.bin()?;
+        let (_, explicit) = self.config_path();
+        // 未显式指定 msb_config 且 MSB_HOME 尚未创建时，跳过调用 msb inspect，避免只读查询建出空 db 目录
+        if !explicit && !Path::new(&self.cfg.msb_home).is_dir() {
+            return Ok(None);
+        }
         let output = self.capture(["inspect", name, "--format", "json"])?;
         if !output.status.success() {
             return Ok(None);

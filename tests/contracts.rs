@@ -883,6 +883,41 @@ fn batch_regression_gc_permissions_private_tempfile_timeout_and_cli_exit_codes()
         .collect();
     assert!(leaked.is_empty(), "SIGINT 后不应残留临时配置: {leaked:?}");
 
+    // 零配置空 HOME 下执行 sb status 不应触发 msb inspect 写入 ~/Data
+    let ro_home = tmp.path().join("ro-home");
+    let ro_xdg = tmp.path().join("ro-xdg");
+    let ro_bin = tmp.path().join("ro-bin");
+    fs::create_dir_all(&ro_home).unwrap();
+    fs::create_dir_all(&ro_xdg).unwrap();
+    fs::create_dir_all(&ro_bin).unwrap();
+    let ro_msb = ro_bin.join("msb");
+    let ro_called = tmp.path().join("ro-msb-called");
+    write(
+        &ro_msb,
+        &format!("#!/bin/sh\ntouch \"{}\"\nexit 1\n", ro_called.display()),
+    );
+    fs::set_permissions(&ro_msb, fs::Permissions::from_mode(0o755)).unwrap();
+    let ro_status = Command::new(SB_BIN)
+        .arg("status")
+        .env("HOME", &ro_home)
+        .env("XDG_CONFIG_HOME", &ro_xdg)
+        .env("PATH", &ro_bin)
+        .env_remove("SB_CONFIG")
+        .env_remove("MSB_HOME")
+        .env_remove("MSB_CONFIG_PATH")
+        .output()
+        .unwrap();
+    assert!(
+        ro_status.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ro_status.stderr)
+    );
+    assert!(!ro_called.exists(), "MSB_HOME 不存在时不应调用 msb inspect");
+    assert!(
+        !ro_home.join("Data").exists(),
+        "只读 status 不应创建 ~/Data"
+    );
+
     // PrivateTempFile 创建权限 0600 且 Drop 后自动删除
     let temp = PrivateTempFile::create("sb-test-", ".json", b"{}").unwrap();
     let mode = fs::metadata(temp.path()).unwrap().permissions().mode();
