@@ -129,14 +129,19 @@ impl<'a> Msb<'a> {
     }
 
     fn find(&self) -> Option<PathBuf> {
-        let mut extra = Vec::new();
-        if !self.cfg.home.is_empty() {
-            extra.push(PathBuf::from(format!(
-                "{}/.local/share/mise/shims",
-                self.cfg.home
-            )));
+        if let Some(path) = super::tools::find("msb") {
+            return Some(path);
         }
-        resolve_executable("msb", &extra)
+        if self.cfg.home.is_empty() {
+            return None;
+        }
+        let shim = Path::new(&self.cfg.home).join(".local/share/mise/shims/msb");
+        let output = Command::new(&shim)
+            .env("MISE_AUTO_INSTALL", "false")
+            .arg("--version")
+            .output()
+            .ok()?;
+        output.status.success().then_some(shim)
     }
 
     fn find_sec_run(&self) -> Option<PathBuf> {

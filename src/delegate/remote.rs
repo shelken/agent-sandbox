@@ -6,10 +6,10 @@ use std::thread;
 use serde::de::DeserializeOwned;
 
 use crate::bail;
-use crate::error::Result;
+use crate::error::{Result, SbError};
 use crate::util::{output_detail, shell_quote};
 
-pub(super) const REMOTE_PATH_EXPORT: &str = "export PATH=\"$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-$(id -un)}/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"";
+const ENTRY: &str = include_str!("../../bootstrap/entry.sh");
 
 pub fn local_short_hostname() -> String {
     let mut buffer = [0 as libc::c_char; 256];
@@ -31,8 +31,7 @@ pub fn remote_sb_command(args: impl IntoIterator<Item = impl AsRef<str>>) -> Str
         .map(|arg| shell_quote(arg.as_ref()))
         .collect::<Vec<_>>()
         .join(" ");
-    let script = format!("{REMOTE_PATH_EXPORT}; exec sb {quoted}");
-    format!("sh -c {}", shell_quote(&script))
+    format!("sh -c {} sb-node {quoted}", shell_quote(ENTRY))
 }
 
 pub fn run_remote_sb(
@@ -41,20 +40,25 @@ pub fn run_remote_sb(
     input_text: Option<&str>,
     ssh_options: &[&str],
 ) -> Result<Output> {
-    run_ssh(node, &remote_sb_command(sb_args), input_text, ssh_options)
+    run_ssh(
+        node,
+        &remote_sb_command(sb_args),
+        input_text.map(str::as_bytes),
+        ssh_options,
+    )
 }
 
 pub(super) fn run_ssh(
     node: &str,
     script: &str,
-    input_text: Option<&str>,
+    input: Option<&[u8]>,
     ssh_options: &[&str],
 ) -> Result<Output> {
     let mut command = Command::new("ssh");
     command.arg("-o").arg("BatchMode=yes");
     command.args(ssh_options);
     command.arg("--").arg(node).arg(script);
-    command.stdin(if input_text.is_some() {
+    command.stdin(if input.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
@@ -64,18 +68,22 @@ pub(super) fn run_ssh(
         Ok(child) => child,
         Err(error) => bail!("无法执行 ssh 连接节点 {node}: {error}"),
     };
-    if let Some(input) = input_text
+    if let Some(input) = input
         && let Some(mut stdin) = child.stdin.take()
     {
-        let data = input.as_bytes().to_vec();
-        thread::spawn(move || {
-            let _ = stdin.write_all(&data);
+        return thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(input));
+            let output = child.wait_with_output()?;
+            let written = writer
+                .join()
+                .map_err(|_| SbError::msg("SSH 输入传输中断"))?;
+            if output.status.success() {
+                written?;
+            }
+            Ok(output)
         });
     }
-    match child.wait_with_output() {
-        Ok(output) => Ok(output),
-        Err(error) => bail!("无法执行 ssh 连接节点 {node}: {error}"),
-    }
+    Ok(child.wait_with_output()?)
 }
 
 pub fn fetch_remote_json<T: DeserializeOwned>(

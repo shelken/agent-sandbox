@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -8,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use crate::bail;
 use crate::config::Config;
-use crate::error::Result;
+use crate::error::{Result, SbError};
 use crate::runtime::locks::{FileLock, LockError};
 use crate::runtime::msb::Msb;
+use crate::runtime::tools;
 use crate::util::{exit_code, find_in_path, utc_now_iso};
 
 use super::model::{
@@ -99,7 +99,7 @@ impl<'a> Worker<'a> {
 
     fn run_logged(
         &self,
-        program: &str,
+        program: impl AsRef<OsStr>,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         cwd: Option<&Path>,
     ) -> Result<Output> {
@@ -107,13 +107,14 @@ impl<'a> Worker<'a> {
             .into_iter()
             .map(|arg| arg.as_ref().to_os_string())
             .collect();
+        let program = program.as_ref();
         let mut command = Command::new(program);
         command.args(&args);
         if let Some(directory) = cwd {
             command.current_dir(directory);
         }
         let output = command.output()?;
-        let joined = std::iter::once(Cow::Borrowed(program))
+        let joined = std::iter::once(program.to_string_lossy())
             .chain(args.iter().map(|arg| arg.to_string_lossy()))
             .collect::<Vec<_>>()
             .join(" ");
@@ -338,7 +339,7 @@ impl<'a> Worker<'a> {
         fs::write(&body_path, format!("{}\n", body_parts.join("\n\n")))?;
         let owner_repo = self.meta.owner_repo.as_deref().unwrap_or_default();
         let created = self.run_logged(
-            "gh",
+            tools::find("gh").ok_or_else(|| SbError::msg("找不到 gh"))?,
             [
                 "pr",
                 "create",
@@ -399,7 +400,7 @@ impl<'a> Worker<'a> {
             self.log(&format!("missing msb: {error}"))?;
             return self.fail("env_missing");
         }
-        if self.meta.mode == DelegateMode::Pr && find_in_path("gh").is_none() {
+        if self.meta.mode == DelegateMode::Pr && tools::find("gh").is_none() {
             self.log("missing gh")?;
             return self.fail("env_missing");
         }

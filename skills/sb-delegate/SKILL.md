@@ -1,6 +1,6 @@
 ---
 name: sb-delegate
-description: Delegate long-running or isolated coding/analysis tasks to a configured sandbox node via `sb delegate`, inspect node/VM/disk status via `sb nodes`, or reclaim delegate caches via `sb gc`. Use when offloading background PR tasks, running isolated report-mode tasks, checking delegated task status/logs, or cleaning expired delegate worktrees and repo caches.
+description: Prepare remote nodes with `sb up --node`, delegate long-running or isolated coding/analysis tasks to a configured sandbox node via `sb delegate`, inspect node/VM/disk status via `sb nodes`, or reclaim delegate caches via `sb gc`. Use when offloading background PR tasks, running isolated report-mode tasks, checking delegated task status/logs, or cleaning expired delegate worktrees and repo caches.
 ---
 
 # sb-delegate
@@ -17,6 +17,8 @@ description: Delegate long-running or isolated coding/analysis tasks to a config
 - **运维查看与清理**：查多机状态用 `sb nodes`；查任务与日志用 `sb delegate ls` / `log`；清理过期任务与缓存用 `sb gc`。
 
 ## 派发前检查
+
+远端首次派发可能要求确认安装。先用 `sb nodes` 只读检查节点。非交互环境或下方 `-f -` 示例遇到缺失工具时，停止重试，请用户在终端运行 `sb up --node <host>`。该命令不启动 VM，也不安装 `gh`。PR 任务缺少 `gh` 时，请用户在终端用任务参数或 `-f <文件>` 派发并确认安装，确认任务 ID 后不要重复派发
 
 1. **任务描述必须自包含**：远端 Agent 看不到当前对话。把目标、文件路径、约束和验证命令写全；多行描述直接经 `-f -` 从 stdin 传入，避免写固定路径临时文件互相覆盖。
 2. **基准分支必须已推送**：自动推导当前目录仓库时，`sb delegate run` 会检查 `--base` 已有上游且无未推送提交。如有未推送提交，先请用户 `git push` 或显式指定已推送的 `--base`。

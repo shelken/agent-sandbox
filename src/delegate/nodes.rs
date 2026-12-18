@@ -61,6 +61,7 @@ pub struct GcArgs {
 
 #[derive(Subcommand)]
 pub enum InternalNodeCommand {
+    Bootstrap(super::install::Options),
     Status,
     Probe {
         #[arg(long)]
@@ -94,6 +95,8 @@ pub struct NodeStatus {
     pub platform: Option<String>,
     pub protocol: Option<u32>,
     pub missing_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gh_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default)]
@@ -184,7 +187,7 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
 }
 
 fn collect_node(cfg: &Config, msb: &Msb, node_name: &str, brief: bool) -> Result<NodeStatus> {
-    let mut status = probe::local(node_name, msb)?;
+    let mut status = probe::local(node_name, msb, brief)?;
     if status.state == NodeState::Ready {
         match runtime::node_status_data(cfg, msb, brief) {
             Ok(vm) => status.vm = Some(vm),
@@ -459,7 +462,7 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, tracer: &Tracer, args: NodesArgs) -> R
             if is_local_node(node) {
                 tracer.span("node.probe", node, || collect_local_node(cfg, msb, node))
             } else {
-                Ok(probe::remote(node, false, tracer))
+                Ok(probe::remote(node, probe::Purpose::Overview, tracer))
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -596,6 +599,10 @@ pub fn cmd_gc(cfg: &Config, args: GcArgs) -> Result<i32> {
 
 pub fn cmd_internal(cfg: &Config, msb: &Msb, command: InternalNodeCommand) -> Result<i32> {
     match command {
+        InternalNodeCommand::Bootstrap(options) => {
+            super::install::run(&cfg.home, options)?;
+            Ok(0)
+        }
         InternalNodeCommand::Status | InternalNodeCommand::Probe { .. } => {
             let brief = matches!(command, InternalNodeCommand::Probe { brief: true });
             let data = collect_node(cfg, msb, &local_short_hostname(), brief)?;

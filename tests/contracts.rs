@@ -570,6 +570,13 @@ fn node_probe_separates_host_errors_from_transport_and_leaves_home_untouched() {
     assert_eq!(nodes[0]["state"], "unreachable");
     assert_eq!(nodes[0]["reachable"], false);
     assert!(!home.exists());
+
+    let shims = home.join(".local/share/mise/shims");
+    fs::create_dir_all(&shims).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", shims.join("msb")).unwrap();
+    let output = run(&["_node", "probe", "--brief"]);
+    let brief: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(brief["missing_tools"], json!(["git", "msb", "gh"]));
 }
 
 #[test]
@@ -593,12 +600,105 @@ fn remote_probe_contract_checks_protocol_and_delivery_requirements() {
     assert_eq!(ready.node, "worker");
     ready.require_mode(DelegateMode::Report).unwrap();
     assert!(ready.require_mode(DelegateMode::Pr).is_err());
-    for version in [Value::Null, json!(0)] {
-        reply["protocol"] = version;
-        let incompatible = parse(&reply);
-        assert_eq!(incompatible.state, NodeState::Unhealthy);
-        assert!(incompatible.require_mode(DelegateMode::Report).is_err());
+    let mut installed = reply.clone();
+    installed["missing_tools"] = json!([]);
+    parse(&installed).require_mode(DelegateMode::Pr).unwrap();
+    installed["gh_error"] = json!("gh 不支持 pr create");
+    let incompatible_gh = parse(&installed);
+    incompatible_gh.require_mode(DelegateMode::Report).unwrap();
+    assert!(incompatible_gh.require_mode(DelegateMode::Pr).is_err());
+    for state in ["ready", "not_deployed"] {
+        reply["state"] = json!(state);
+        for version in [Value::Null, json!(0)] {
+            reply["protocol"] = version;
+            let incompatible = parse(&reply);
+            assert_eq!(incompatible.state, NodeState::Unhealthy);
+            assert!(incompatible.require_mode(DelegateMode::Report).is_err());
+        }
     }
+}
+
+#[test]
+fn remote_command_skips_stale_mise_shims_in_inherited_path() {
+    let tmp = TempDir::new("remote-path");
+    let shims = tmp.path().join(".local/share/mise/shims");
+    let bin = tmp.path().join(".local/share/sb/bin");
+    fs::create_dir_all(&shims).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", shims.join("sb")).unwrap();
+    std::os::unix::fs::symlink("/bin/echo", bin.join("sb")).unwrap();
+    let output = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(sb::delegate::remote::remote_sb_command(["selected"]))
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("USER", "nobody")
+        .env("MISE_NO_CONFIG", "1")
+        .env("MISE_OFFLINE", "true")
+        .env("PATH", format!("{}:/usr/bin:/bin", shims.display()))
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"selected\n");
+    assert!(shims.join("sb").is_symlink());
+}
+
+#[test]
+fn bootstrap_reuses_tools_and_protects_unmanaged_files() {
+    let tmp = TempDir::new("bootstrap-link");
+    let bin = tmp.path().join(".local/share/sb/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let sb = bin.join("sb");
+    let pins = sha256_hex(include_bytes!("../bootstrap.toml"));
+    let install = || {
+        Command::new(SB_BIN)
+            .args([
+                "_node",
+                "bootstrap",
+                "--pins",
+                &pins,
+                "--archive",
+                "absent.tar.gz",
+            ])
+            .env_clear()
+            .env("HOME", tmp.path())
+            .env("PATH", &bin)
+            .output()
+            .unwrap()
+    };
+    write(&sb, "keep");
+    assert!(String::from_utf8_lossy(&install().stderr).contains("已存在但不可用"));
+    assert_eq!(fs::read_to_string(&sb).unwrap(), "keep");
+    fs::remove_file(&sb).unwrap();
+    std::os::unix::fs::symlink(SB_BIN, &sb).unwrap();
+    assert!(install().status.success());
+    fs::remove_file(&sb).unwrap();
+    let target = tmp.path().join("external/sb");
+    std::os::unix::fs::symlink(&target, &sb).unwrap();
+    assert!(String::from_utf8_lossy(&install().stderr).contains("保留非托管链接"));
+    assert_eq!(fs::read_link(&sb).unwrap(), target);
+    assert_eq!(fs::read_dir(bin).unwrap().count(), 1);
+}
+
+#[test]
+fn bootstrap_rejects_corrupt_archive_before_installing() {
+    let tmp = TempDir::new("bootstrap");
+    let archive = tmp.path().join("sb.tar.gz");
+    write(&archive, "corrupt");
+    let output = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(sb::delegate::remote::remote_sb_command([
+            "seed",
+            &sha256_hex(b"original"),
+        ]))
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(fs::File::open(&archive).unwrap())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("SHA-256 校验失败"));
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
 }
 
 #[test]
