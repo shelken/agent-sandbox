@@ -600,6 +600,13 @@ fn remote_probe_contract_checks_protocol_and_delivery_requirements() {
     assert_eq!(ready.node, "worker");
     ready.require_mode(DelegateMode::Report).unwrap();
     assert!(ready.require_mode(DelegateMode::Pr).is_err());
+    let mut installed = reply.clone();
+    installed["missing_tools"] = json!([]);
+    parse(&installed).require_mode(DelegateMode::Pr).unwrap();
+    installed["gh_error"] = json!("gh 不支持 pr create");
+    let incompatible_gh = parse(&installed);
+    incompatible_gh.require_mode(DelegateMode::Report).unwrap();
+    assert!(incompatible_gh.require_mode(DelegateMode::Pr).is_err());
     for state in ["ready", "not_deployed"] {
         reply["state"] = json!(state);
         for version in [Value::Null, json!(0)] {
@@ -636,21 +643,25 @@ fn remote_command_skips_stale_mise_shims_in_inherited_path() {
 }
 
 #[test]
-fn bootstrap_preserves_existing_files_and_validates_before_replacing_broken_link() {
+fn bootstrap_reuses_tools_and_protects_unmanaged_files() {
     let tmp = TempDir::new("bootstrap-link");
     let bin = tmp.path().join(".local/share/sb/bin");
     fs::create_dir_all(&bin).unwrap();
     let sb = bin.join("sb");
+    let pins = sha256_hex(include_bytes!("../bootstrap.toml"));
     let install = || {
-        Command::new("/bin/sh")
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/delegate/bootstrap.sh"
-            ))
-            .args(["sb", "1", "stdin", "invalid"])
+        Command::new(SB_BIN)
+            .args([
+                "_node",
+                "bootstrap",
+                "--pins",
+                &pins,
+                "--archive",
+                "absent.tar.gz",
+            ])
             .env_clear()
             .env("HOME", tmp.path())
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("PATH", &bin)
             .output()
             .unwrap()
     };
@@ -658,44 +669,36 @@ fn bootstrap_preserves_existing_files_and_validates_before_replacing_broken_link
     assert!(String::from_utf8_lossy(&install().stderr).contains("已存在但不可用"));
     assert_eq!(fs::read_to_string(&sb).unwrap(), "keep");
     fs::remove_file(&sb).unwrap();
-    std::os::unix::fs::symlink("/bin/echo", &sb).unwrap();
+    std::os::unix::fs::symlink(SB_BIN, &sb).unwrap();
     assert!(install().status.success());
     fs::remove_file(&sb).unwrap();
-    let target = tmp
-        .path()
-        .join(".local/share/mise/installs/http-sb-node-sb-old/1/sb");
+    let target = tmp.path().join("external/sb");
     std::os::unix::fs::symlink(&target, &sb).unwrap();
-    assert!(String::from_utf8_lossy(&install().stderr).contains("SHA-256 校验失败"));
-    assert_eq!(fs::read_link(sb).unwrap(), target);
+    assert!(String::from_utf8_lossy(&install().stderr).contains("保留非托管链接"));
+    assert_eq!(fs::read_link(&sb).unwrap(), target);
+    assert_eq!(fs::read_dir(bin).unwrap().count(), 1);
 }
 
 #[test]
 fn bootstrap_rejects_corrupt_archive_before_installing() {
     let tmp = TempDir::new("bootstrap");
-    let bin = tmp.path().join(".local/share/sb/bin");
     let archive = tmp.path().join("sb.tar.gz");
     write(&archive, "corrupt");
     let output = Command::new("/bin/sh")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/delegate/bootstrap.sh"
-        ))
-        .args([
-            "sb",
-            env!("CARGO_PKG_VERSION"),
-            "stdin",
+        .arg("-c")
+        .arg(sb::delegate::remote::remote_sb_command([
+            "seed",
             &sha256_hex(b"original"),
-        ])
+        ]))
         .env_clear()
         .env("HOME", tmp.path())
         .env("PATH", "/usr/bin:/bin")
-        .stdin(fs::File::open(archive).unwrap())
+        .stdin(fs::File::open(&archive).unwrap())
         .output()
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("SHA-256 校验失败"));
-    assert_eq!(fs::read_dir(bin).unwrap().count(), 0);
-    assert!(!tmp.path().join(".config/mise").exists());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
 }
 
 #[test]

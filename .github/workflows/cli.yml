@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - bootstrap.toml
+      - bootstrap/**
       - Cargo.toml
       - Cargo.lock
       - src/**

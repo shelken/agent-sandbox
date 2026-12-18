@@ -11,7 +11,8 @@
 
 ## 布局
 
-- `src/`：单文件 Rust 宿主 CLI，编译期通过 `include_str!` 嵌入全部 `guest/*.sh` 脚本
+- `src/`：Rust 宿主 CLI，负责探活、安装与任务执行。编译时嵌入引导和 guest 脚本，发布单个 `sb` 二进制文件
+- `bootstrap/entry.sh`：SSH 入口，查找远端 `sb`。未部署时回报宿主环境，安装时校验、解包并启动首个 `sb`
 - `tests/contracts.rs`：宿主契约测试与隔离边界集成测试
 - `guest/`：guest 侧隔离脚本（`launcher.sh`、`plan.sh`、`netns.sh`、`registry.sh`、`layout.sh`、`guest-status.sh`、`sync-guest.sh`）
 - `image/`：Debian slim 基础镜像构建文件
@@ -62,7 +63,7 @@
 
 ## 接入远端节点
 
-以 SSH 别名 `worker` 为例。远端需有 Git 和虚拟化权限，Linux 用户需能读写 `/dev/kvm`。下载工具还需 `curl` 和 `sha256sum` 或 `shasum`
+以 SSH 别名 `worker` 为例。远端需有 Git 和虚拟化权限，Linux 用户需能读写 `/dev/kvm`。远端首次接收 `sb` 需要 `tar` 和 SHA-256 工具（`sha256sum` 或 `shasum`）。下载发布包的一端需要 `curl`
 
 ```bash
 sb up --node worker
@@ -83,4 +84,4 @@ mise run lint                  # 运行 fmt、clippy 与 ast-grep 检查
 cargo build --release          # 编译优化版 target/release/sb
 ```
 
-远端缺少 `sb` 时，官方发布版从同版本 GitHub Release 下载。构建时只有 `SB_RELEASE_TAG` 与 `v<Cargo 版本>` 一致才使用该渠道。普通源码构建（包括 `cargo build --release`）需将 `SB_BOOTSTRAP_DIR` 指向目标平台的 CI 产物目录，例如同时包含 `sb-linux-x86_64.tar.gz` 和 `sb-linux-x86_64.tar.gz.sha256` 的目录。控制端在请求安装确认前校验本地归档
+远端缺少 `sb` 时，控制端从同版本 GitHub Release 下载目标平台的归档，校验后通过 SSH 发送。构建时只有 `SB_RELEASE_TAG` 与 `v<Cargo 版本>` 一致才使用该渠道。普通源码构建（包括 `cargo build --release`）需将 `SB_BOOTSTRAP_DIR` 指向目标平台的 CI 产物目录，例如同时包含 `sb-linux-x86_64.tar.gz` 和 `sb-linux-x86_64.tar.gz.sha256` 的目录。控制端在请求安装确认前校验本地归档

@@ -1,85 +1,59 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
-use serde::Deserialize;
-
 use super::DelegateMode;
+use super::install::{download, pins_digest, platform_pins};
 use super::nodes::{NodeState, NodeStatus};
 use super::probe::{self, Purpose};
-use super::remote::{REMOTE_PATH_EXPORT, run_remote_sb, run_ssh};
+use super::remote::{remote_sb_command, run_remote_sb, run_ssh};
 use crate::bail;
 use crate::error::{Result, SbError};
 use crate::obs::Tracer;
-use crate::util::{output_detail, sha256_hex, shell_quote};
+use crate::util::{output_detail, sha256_hex};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const INSTALL: &str = include_str!("bootstrap.sh");
 
 fn is_release() -> bool {
     option_env!("SB_RELEASE_TAG") == Some(concat!("v", env!("CARGO_PKG_VERSION")))
 }
 
-#[derive(Deserialize)]
-struct Platform {
-    mise: Asset,
-    msb: Asset,
-    gh: Asset,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    repo: String,
-    tag: String,
-    asset: String,
-    sha256: String,
-}
-
-impl Asset {
-    fn url(&self) -> String {
-        let name = self
-            .asset
-            .replace("{version}", self.tag.trim_start_matches('v'));
-        format!(
-            "https://github.com/{}/releases/download/{}/{name}",
-            self.repo, self.tag
+fn archive(name: &str) -> Result<(Vec<u8>, String)> {
+    let (bytes, checksum) = if is_release() {
+        let url =
+            format!("https://github.com/shelken/agent-sandbox/releases/download/v{VERSION}/{name}");
+        (download(&url)?, download(&format!("{url}.sha256"))?)
+    } else {
+        let Some(dir) = std::env::var_os("SB_BOOTSTRAP_DIR") else {
+            bail!(
+                "开发构建需要 CI 产物，请将 SB_BOOTSTRAP_DIR 指向包含 {name} 和 {name}.sha256 的目录"
+            );
+        };
+        let dir = PathBuf::from(dir);
+        (
+            fs::read(dir.join(name))?,
+            fs::read(dir.join(format!("{name}.sha256")))?,
         )
-    }
-}
-
-fn platform_pins(platform: &str) -> Result<Platform> {
-    let mut pins: BTreeMap<String, Platform> = toml::from_str(include_str!("../../bootstrap.toml"))
-        .map_err(|err| SbError::msg(format!("工具清单解析失败: {err}")))?;
-    pins.remove(platform)
-        .ok_or_else(|| SbError::msg(format!("没有适用于 {platform} 的工具清单")))
-}
-
-fn ci_archive(name: &str) -> Result<(Vec<u8>, String)> {
-    let Some(dir) = std::env::var_os("SB_BOOTSTRAP_DIR") else {
-        bail!(
-            "开发构建需要 CI 产物，请将 SB_BOOTSTRAP_DIR 指向包含 {name} 和 {name}.sha256 的目录"
-        );
     };
-    let dir = PathBuf::from(dir);
-    let archive = fs::read(dir.join(name))?;
-    let checksum = fs::read_to_string(dir.join(format!("{name}.sha256")))?;
-    let digest = sha256_hex(&archive);
-    if !checksum.split_whitespace().eq([digest.as_str(), name]) {
-        bail!("CI 产物 {name} 的 SHA-256 校验失败");
+    let digest = sha256_hex(&bytes);
+    if !String::from_utf8_lossy(&checksum)
+        .split_whitespace()
+        .eq([digest.as_str(), name])
+    {
+        bail!("{name} SHA-256 校验失败");
     }
-    Ok((archive, digest))
+    Ok((bytes, digest))
 }
 
-fn confirm(node: &str, platform: &str, tools: &[(&str, Asset)]) -> Result<()> {
+fn confirm(node: &str, platform: &str, tools: &[(&str, &str)]) -> Result<()> {
     eprintln!("[sb] 节点 {node} ({platform}) 将在用户目录补齐以下工具：");
-    for (tool, asset) in tools {
+    for (tool, version) in tools {
         let note = match *tool {
             "mise" => "（仅在缺失时）",
             "sb" if !is_release() => "（本地 CI 产物）",
             _ => "",
         };
-        eprintln!("  {tool} {}{note}", asset.tag);
+        eprintln!("  {tool} {version}{note}");
     }
     eprint!("确认安装并运行 sb doctor？[y/N] ");
     io::stderr().flush()?;
@@ -106,47 +80,44 @@ fn install(status: &NodeStatus, include_gh: bool) -> Result<()> {
         .as_deref()
         .ok_or_else(|| SbError::msg("缺少节点平台信息"))?;
     let pins = platform_pins(platform)?;
-    let mut tools = vec![("mise", pins.mise)];
-    let missing = |tool: &str| status.missing_tools.iter().any(|name| name == tool);
-    if missing("sb") {
-        tools.push((
-            "sb",
-            Asset {
-                repo: "shelken/agent-sandbox".into(),
-                tag: format!("v{VERSION}"),
-                asset: format!("sb-{}.tar.gz", platform.replace('/', "-")),
-                sha256: String::new(),
-            },
-        ));
-    }
-    if missing("msb") {
-        tools.push(("msb", pins.msb));
-    }
-    if include_gh {
-        tools.push(("gh", pins.gh));
-    }
 
-    let script = format!("{REMOTE_PATH_EXPORT}\n{INSTALL}");
-    let mut command = format!("sh -c {} sb-bootstrap", shell_quote(&script));
-    let mut archive = None;
-    for (tool, asset) in &tools {
-        let (url, digest) = if *tool == "sb" && !is_release() {
-            let (bytes, digest) = ci_archive(&asset.asset)?;
-            archive = Some(bytes);
-            ("stdin".to_string(), digest)
-        } else {
-            (asset.url(), asset.sha256.clone())
-        };
-        for arg in [tool, asset.tag.trim_start_matches('v'), &url, &digest] {
-            command.push(' ');
-            command.push_str(&shell_quote(arg));
+    let missing = |name: &str| status.missing_tools.iter().any(|t| t == name);
+    let mut tools = vec![("mise", pins.mise.tag.as_str())];
+    let name = format!("sb-{}.tar.gz", platform.replace('/', "-"));
+    let mut seed = None;
+    if missing("sb") {
+        tools.push(("sb", concat!("v", env!("CARGO_PKG_VERSION"))));
+        if !is_release() {
+            seed = Some(archive(&name)?);
         }
     }
+    if missing("msb") {
+        tools.push(("msb", &pins.msb.tag));
+    }
+    if include_gh {
+        tools.push(("gh", &pins.gh.tag));
+    }
     confirm(node, platform, &tools)?;
+    if missing("sb") && is_release() {
+        seed = Some(archive(&name)?);
+    }
+
+    let (mut args, input) = match &seed {
+        Some((bytes, digest)) => (vec!["seed", digest.as_str()], Some(bytes.as_slice())),
+        None => (vec!["_node", "bootstrap"], None),
+    };
+    let pins = pins_digest();
+    args.extend(["--pins", &pins]);
+    if missing("msb") {
+        args.push("--msb");
+    }
+    if include_gh {
+        args.push("--gh");
+    }
     let output = run_ssh(
         node,
-        &command,
-        archive.as_deref(),
+        &remote_sb_command(args),
+        input,
         &["-o", "ConnectTimeout=5"],
     )?;
     if !output.status.success() {
@@ -165,7 +136,9 @@ pub(super) fn prepare(node: &str, purpose: Purpose, tracer: &Tracer) -> Result<(
         Purpose::Dispatch(mode) => mode,
         _ => DelegateMode::Report,
     };
-    if !matches!(status.state, NodeState::NotDeployed | NodeState::Ready) {
+    if !matches!(status.state, NodeState::NotDeployed | NodeState::Ready)
+        || (mode == DelegateMode::Pr && status.gh_error.is_some())
+    {
         return status.require_mode(mode);
     }
 

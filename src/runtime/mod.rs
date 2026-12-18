@@ -3,6 +3,7 @@ pub mod mirror;
 pub mod msb;
 pub mod snapshot;
 pub mod sync;
+pub(crate) mod tools;
 
 use std::ffi::OsStr;
 use std::fs;

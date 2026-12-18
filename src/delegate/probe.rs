@@ -1,34 +1,30 @@
-use std::process::Command;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use super::DelegateMode;
 use super::nodes::NodeStatus;
-use super::remote::{REMOTE_PATH_EXPORT, run_ssh};
+use super::remote::run_remote_sb;
 use crate::bail;
 use crate::error::Result;
 use crate::obs::Tracer;
 use crate::runtime::msb::Msb;
-use crate::util::{output_detail, shell_quote};
+use crate::runtime::tools;
+use crate::util::{find_in_path, output_detail};
 
 const PROTOCOL: u32 = 1;
 
-// 同一段检查也能在尚未安装 sb 的机器上运行。
-const HOST_CHECK: &str = r#"set -eu
-os=$(uname -s)
-arch=$(uname -m)
-kvm=ok
-if [ "$os" = Linux ]; then
-    if [ ! -e /dev/kvm ]; then kvm=missing
-    elif [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then kvm=denied
-    fi
-fi
-printf 'sb-host %s %s %s' "$os" "$arch" "$kvm"
-for tool in git msb gh; do
-    if ! command -v "$tool" >/dev/null 2>&1; then printf ' %s' "$tool"; fi
-done
-printf '\n'
-"#;
+pub(super) fn platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        arch => arch,
+    };
+    format!("{os}/{arch}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,7 +49,7 @@ impl NodeState {
 impl NodeStatus {
     pub fn from_probe(node: &str, response: &[u8]) -> Result<Self> {
         if response.starts_with(b"sb-host ") {
-            return Self::from_host(node, &String::from_utf8_lossy(response), None);
+            return Self::from_host(node, &String::from_utf8_lossy(response));
         }
         let mut status: Self = serde_json::from_slice(response)?;
         status.node = node.into();
@@ -75,6 +71,11 @@ impl NodeStatus {
                 self.error.as_deref().unwrap_or("无法接单")
             );
         }
+        if mode == DelegateMode::Pr
+            && let Some(error) = &self.gh_error
+        {
+            bail!("节点 {}: {error}", self.node);
+        }
         if mode == DelegateMode::Pr && self.missing_tools.iter().any(|tool| tool == "gh") {
             bail!(
                 "节点 {} 缺少 gh，请安装 GitHub CLI 后再派发 PR 任务",
@@ -93,6 +94,7 @@ impl NodeStatus {
             platform: None,
             protocol: None,
             missing_tools: Vec::new(),
+            gh_error: None,
             vm: None,
             vm_error: None,
             delegate: None,
@@ -100,7 +102,7 @@ impl NodeStatus {
         }
     }
 
-    fn from_host(node: &str, facts: &str, msb: Option<&Msb>) -> Result<Self> {
+    fn from_host(node: &str, facts: &str) -> Result<Self> {
         let fields: Vec<_> = facts.split_whitespace().collect();
         let ["sb-host", os, arch, kvm, missing @ ..] = fields.as_slice() else {
             bail!("节点探活结果不完整");
@@ -117,14 +119,20 @@ impl NodeStatus {
                 return Ok(status);
             }
         };
-        let mut tools = Vec::new();
-        if msb.is_none() {
-            tools.push("sb".to_string());
-        }
-        if missing.contains(&"msb") && !msb.is_some_and(|runtime| runtime.bin().is_ok()) {
-            tools.push("msb".to_string());
-        }
-        let (state, error) = match *kvm {
+        let mut tools = vec!["sb".to_owned()];
+        tools.extend(missing.iter().map(|s| s.to_string()));
+        Self::host_status(node, platform, kvm, tools, None)
+    }
+
+    fn host_status(
+        node: &str,
+        platform: &str,
+        kvm: &str,
+        tools: Vec<String>,
+        protocol: Option<u32>,
+    ) -> Result<Self> {
+        let missing = |name: &str| tools.iter().any(|t| t == name);
+        let (state, error) = match kvm {
             "missing" => (
                 NodeState::Unhealthy,
                 Some("缺少 /dev/kvm，请开启虚拟化".into()),
@@ -133,27 +141,30 @@ impl NodeStatus {
                 NodeState::Unhealthy,
                 Some("当前用户无 /dev/kvm 读写权限".into()),
             ),
-            "ok" if missing.contains(&"git") => (NodeState::Unhealthy, Some("请安装 Git".into())),
-            "ok" if !tools.is_empty() => (
+            "ok" if missing("git") => (NodeState::Unhealthy, Some("请安装 Git".into())),
+            "ok" if missing("sb") || missing("msb") => (
                 NodeState::NotDeployed,
-                Some(format!("请在节点安装 {}", tools.join("、"))),
+                Some(format!(
+                    "请在节点安装 {}",
+                    tools
+                        .iter()
+                        .filter(|t| *t != "gh")
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("、")
+                )),
             ),
             "ok" => (NodeState::Ready, None),
             _ => bail!("无效的 KVM 探活结果"),
         };
-        if missing.contains(&"git") {
-            tools.insert(0, "git".into());
-        }
-        if missing.contains(&"gh") {
-            tools.push("gh".into());
-        }
         Ok(Self {
             node: node.to_string(),
             reachable: true,
             state,
             platform: Some(platform.into()),
-            protocol: msb.map(|_| PROTOCOL),
+            protocol,
             missing_tools: tools,
+            gh_error: None,
             error,
             vm: None,
             vm_error: None,
@@ -163,12 +174,43 @@ impl NodeStatus {
     }
 }
 
-pub(super) fn local(node: &str, msb: &Msb) -> Result<NodeStatus> {
-    let output = Command::new("/bin/sh").args(["-c", HOST_CHECK]).output()?;
-    if !output.status.success() {
-        bail!("检查宿主环境失败: {}", output_detail(&output));
+pub(super) fn local(node: &str, msb: &Msb, brief: bool) -> Result<NodeStatus> {
+    let kvm = Path::new("/dev/kvm");
+    let access = if !cfg!(target_os = "linux") {
+        "ok"
+    } else if !kvm.exists() {
+        "missing"
+    } else if std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(kvm)
+        .is_err()
+    {
+        "denied"
+    } else {
+        "ok"
+    };
+    let mut missing = Vec::new();
+    if find_in_path("git").is_none() {
+        missing.push("git".into());
     }
-    NodeStatus::from_host(node, &String::from_utf8_lossy(&output.stdout), Some(msb))
+    match msb.bin() {
+        Err(_) => missing.push("msb".into()),
+        Ok(path) if brief => tools::check("msb", path)?,
+        Ok(_) => {}
+    }
+    let gh = tools::find("gh");
+    if gh.is_none() {
+        missing.push("gh".into());
+    }
+    let mut status = NodeStatus::host_status(node, &platform(), access, missing, Some(PROTOCOL))?;
+    if brief
+        && let Some(path) = gh
+        && let Err(err) = tools::check("gh", &path)
+    {
+        status.gh_error = Some(err.to_string());
+    }
+    Ok(status)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -179,38 +221,12 @@ pub(crate) enum Purpose {
 }
 
 pub(super) fn remote(node: &str, purpose: Purpose, tracer: &Tracer) -> NodeStatus {
-    let mut script = String::from(REMOTE_PATH_EXPORT);
+    let mut args = vec!["_node", "probe"];
     if purpose != Purpose::Overview {
-        script.push_str(
-            r#"
-if command -v msb >/dev/null && ! msb inspect --help >/dev/null; then
-    echo "已有 msb 不支持 inspect，请通过原安装方式升级" >&2
-    exit 1
-fi
-"#,
-        );
+        args.push("--brief");
     }
-    if purpose == Purpose::Dispatch(DelegateMode::Pr) {
-        script.push_str(
-            r#"
-if command -v gh >/dev/null && ! gh pr create --help >/dev/null; then
-    echo "已有 gh 不支持 pr create，请通过原安装方式升级" >&2
-    exit 1
-fi
-"#,
-        );
-    }
-    let args = if purpose == Purpose::Overview {
-        ""
-    } else {
-        "--brief"
-    };
-    script.push_str(&format!(
-        "\nif command -v sb >/dev/null 2>&1; then exec sb _node probe {args}; fi;\n{HOST_CHECK}"
-    ));
-    let command = format!("sh -c {}", shell_quote(&script));
     let result = tracer.span("node.probe", node, || {
-        run_ssh(node, &command, None, &["-o", "ConnectTimeout=5"])
+        run_remote_sb(node, args, None, &["-o", "ConnectTimeout=5"])
     });
     let output = match result {
         Err(err) => return NodeStatus::failed(node, NodeState::Unreachable, err.to_string()),

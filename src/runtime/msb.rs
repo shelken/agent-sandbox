@@ -129,7 +129,7 @@ impl<'a> Msb<'a> {
     }
 
     fn find(&self) -> Option<PathBuf> {
-        if let Some(path) = find_in_path("msb") {
+        if let Some(path) = super::tools::find("msb") {
             return Some(path);
         }
         if self.cfg.home.is_empty() {

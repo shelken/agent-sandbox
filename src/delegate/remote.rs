@@ -9,7 +9,7 @@ use crate::bail;
 use crate::error::{Result, SbError};
 use crate::util::{output_detail, shell_quote};
 
-pub(super) const REMOTE_PATH_EXPORT: &str = include_str!("remote-path.sh");
+const ENTRY: &str = include_str!("../../bootstrap/entry.sh");
 
 pub fn local_short_hostname() -> String {
     let mut buffer = [0 as libc::c_char; 256];
@@ -31,8 +31,7 @@ pub fn remote_sb_command(args: impl IntoIterator<Item = impl AsRef<str>>) -> Str
         .map(|arg| shell_quote(arg.as_ref()))
         .collect::<Vec<_>>()
         .join(" ");
-    let script = format!("{REMOTE_PATH_EXPORT}\nexec sb {quoted}");
-    format!("sh -c {}", shell_quote(&script))
+    format!("sh -c {} sb-node {quoted}", shell_quote(ENTRY))
 }
 
 pub fn run_remote_sb(

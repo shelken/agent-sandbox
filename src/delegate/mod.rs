@@ -1,4 +1,5 @@
 mod bootstrap;
+mod install;
 pub(crate) use bootstrap::up;
 pub mod model;
 pub mod nodes;
