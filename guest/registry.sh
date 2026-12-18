@@ -50,6 +50,21 @@ sweep_dead_contexts() {
   done
 }
 
+count_live_contexts() {
+  local ctx_dir pid count=0
+  for ctx_dir in "$CONTEXTS_DIR"/*; do
+    [[ -d "$ctx_dir" ]] || continue
+    if [[ -f "$ctx_dir/meta.json" ]]; then
+      pid="$(jq -r '.pid // empty' "$ctx_dir/meta.json" 2>/dev/null || true)"
+      [[ -n "$pid" && -d "/proc/$pid" ]] || continue
+    elif ! is_starting "$ctx_dir"; then
+      continue
+    fi
+    count=$((count + 1))
+  done
+  echo "$count"
+}
+
 count_active_contexts() {
   acquire_slot_lock
   sweep_dead_contexts

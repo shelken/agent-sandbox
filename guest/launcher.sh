@@ -16,6 +16,11 @@ source "$SCRIPT_DIR/registry.sh"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/layout.sh"
 
+if [[ "${1:-}" == "--count-live" ]]; then
+  count_live_contexts
+  exit 0
+fi
+
 if [[ "${1:-}" == "--check-busy" ]]; then
   count_active_contexts
   exit 0

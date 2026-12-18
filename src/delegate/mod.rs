@@ -1,5 +1,6 @@
 pub mod model;
 pub mod nodes;
+mod probe;
 pub mod remote;
 pub mod worker;
 
@@ -14,6 +15,7 @@ use serde::Serialize;
 use crate::bail;
 use crate::config::Config;
 use crate::error::Result;
+use crate::obs::Tracer;
 use crate::runtime::msb::Msb;
 use crate::util::{non_empty_or_dash, output_detail};
 
@@ -297,7 +299,7 @@ fn do_wait(
     Ok(i32::from(!meta.status.is_success()))
 }
 
-fn cmd_run(cfg: &Config, args: RunArgs) -> Result<i32> {
+fn cmd_run(cfg: &Config, tracer: &Tracer, args: RunArgs) -> Result<i32> {
     let RunArgs {
         node,
         repo,
@@ -358,6 +360,7 @@ fn cmd_run(cfg: &Config, args: RunArgs) -> Result<i32> {
     if is_local_node(&node) {
         dispatch_payload(cfg, &payload)?;
     } else {
+        probe::remote(&node, true, tracer).require_mode(mode)?;
         let input = serde_json::to_string(&payload)?;
         let output = run_remote_sb(&node, ["_delegate", "dispatch"], Some(&input), &[])?;
         if !output.status.success() {
@@ -501,9 +504,9 @@ fn cmd_wait(cfg: &Config, args: WaitArgs) -> Result<i32> {
     do_wait(cfg, &node, task_id, timeout, interval, as_json)
 }
 
-pub fn cmd_delegate(cfg: &Config, command: DelegateCommand) -> Result<i32> {
+pub fn cmd_delegate(cfg: &Config, tracer: &Tracer, command: DelegateCommand) -> Result<i32> {
     match command {
-        DelegateCommand::Run(args) => cmd_run(cfg, args),
+        DelegateCommand::Run(args) => cmd_run(cfg, tracer, args),
         DelegateCommand::Wait(args) => cmd_wait(cfg, args),
         DelegateCommand::Ls(args) => cmd_ls(cfg, args),
         DelegateCommand::Log(args) => cmd_log(cfg, args),

@@ -175,15 +175,12 @@ pub fn desired(cfg: &Config) -> Result<Desired> {
 }
 
 fn count_running_contexts(msb: &Msb) -> std::result::Result<i64, CountError> {
+    query_contexts(msb, "--check-busy")
+}
+
+fn query_contexts(msb: &Msb, action: &str) -> std::result::Result<i64, CountError> {
     let output = msb
-        .capture([
-            "exec",
-            VM_NAME,
-            "--",
-            "bash",
-            GUEST_LAUNCHER,
-            "--check-busy",
-        ])
+        .capture(["exec", VM_NAME, "--", "bash", GUEST_LAUNCHER, action])
         .map_err(CountError::Other)?;
     let suffix = stderr_suffix(&output.stderr);
     if !output.status.success() {
@@ -406,6 +403,25 @@ fn memory_label(value: Option<&Value>) -> String {
 }
 
 pub fn status_data(cfg: &Config, msb: &Msb) -> Result<StatusData> {
+    status_from_inspect(cfg, msb, msb.inspect(VM_NAME)?)
+}
+
+pub fn node_status_data(cfg: &Config, msb: &Msb, brief: bool) -> Result<StatusData> {
+    let state = msb.inspect_for_probe(VM_NAME)?;
+    if brief {
+        return Ok(StatusData {
+            status: state.map_or_else(|| "Not created".into(), |vm| vm.status),
+            ..StatusData::default()
+        });
+    }
+    status_from_inspect(cfg, msb, state)
+}
+
+fn status_from_inspect(
+    cfg: &Config,
+    msb: &Msb,
+    state: Option<msb::MsbInspect>,
+) -> Result<StatusData> {
     let mut data = StatusData {
         vm_name: VM_NAME.to_string(),
         status: "Not created".to_string(),
@@ -418,13 +434,14 @@ pub fn status_data(cfg: &Config, msb: &Msb) -> Result<StatusData> {
         ..StatusData::default()
     };
 
-    if let Some(state) = msb.inspect(VM_NAME)? {
+    if let Some(state) = state {
         data.status = state.status.clone();
         data.cpus = value_display(state.resource_cpus());
         data.memory = memory_label(state.resource_memory_mib());
         data.vm_fingerprint = state.ceiling_fingerprint().unwrap_or("-").to_string();
         if state.status == "Running" {
-            match count_running_contexts(msb) {
+            // 状态查询只计数，生命周期检查才清理失效的上下文。
+            match query_contexts(msb, "--count-live") {
                 Ok(count) => {
                     data.busy_contexts = Some(count);
                     if count > 0 {

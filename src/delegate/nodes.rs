@@ -9,16 +9,17 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::config::Config;
 use crate::error::Result;
+use crate::obs::Tracer;
 use crate::runtime::locks::{FileLock, LockError};
 use crate::runtime::msb::Msb;
 use crate::runtime::{self, StatusData};
-use crate::util::{non_empty_or_dash, output_detail, parse_iso_timestamp, real_path};
+use crate::util::{non_empty_or_dash, parse_iso_timestamp, real_path};
 
 use super::model::{TaskMeta, iter_local_tasks, lock_path, repo_cache_path, tasks_root};
 use super::parse_nonneg_f64;
-use super::remote::{
-    fetch_remote_json, format_table, is_local_node, local_short_hostname, run_remote_sb,
-};
+use super::probe;
+pub use super::probe::NodeState;
+use super::remote::{fetch_remote_json, format_table, is_local_node, local_short_hostname};
 
 #[derive(Args)]
 pub struct NodesArgs {
@@ -61,6 +62,10 @@ pub struct GcArgs {
 #[derive(Subcommand)]
 pub enum InternalNodeCommand {
     Status,
+    Probe {
+        #[arg(long)]
+        brief: bool,
+    },
     Gc(GcOptions),
 }
 
@@ -85,6 +90,10 @@ pub struct DiskStats {
 pub struct NodeStatus {
     pub node: String,
     pub reachable: bool,
+    pub state: NodeState,
+    pub platform: Option<String>,
+    pub protocol: Option<u32>,
+    pub missing_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default)]
@@ -95,20 +104,6 @@ pub struct NodeStatus {
     pub delegate: Option<DelegateStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<DiskStats>,
-}
-
-impl NodeStatus {
-    fn unreachable(node: &str, error: String) -> Self {
-        Self {
-            node: node.to_string(),
-            reachable: false,
-            error: Some(error),
-            vm: None,
-            vm_error: None,
-            delegate: None,
-            disk: None,
-        }
-    }
 }
 
 fn whole_days(days: f64) -> Option<i64> {
@@ -185,10 +180,24 @@ fn format_days(days: f64) -> String {
 }
 
 pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<NodeStatus> {
-    let (vm, vm_error) = match runtime::status_data(cfg, msb) {
-        Ok(data) => (Some(data), None),
-        Err(error) => (None, Some(error.to_string())),
-    };
+    collect_node(cfg, msb, node_name, false)
+}
+
+fn collect_node(cfg: &Config, msb: &Msb, node_name: &str, brief: bool) -> Result<NodeStatus> {
+    let mut status = probe::local(node_name, msb)?;
+    if status.state == NodeState::Ready {
+        match runtime::node_status_data(cfg, msb, brief) {
+            Ok(vm) => status.vm = Some(vm),
+            Err(error) => {
+                status.state = NodeState::Unhealthy;
+                status.vm_error = Some(error.to_string());
+                status.error = Some(format!("VM 查询失败: {error}"));
+            }
+        }
+    }
+    if brief {
+        return Ok(status);
+    }
 
     let task_root = tasks_root(cfg);
     let mut delegate = DelegateStats {
@@ -220,33 +229,9 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
         msb_home_bytes: dir_size_bytes(Path::new(&cfg.msb_home)),
         mise_layer_bytes: dir_size_bytes(Path::new(&cfg.mise_host_dir)),
     };
-    Ok(NodeStatus {
-        node: node_name.to_string(),
-        reachable: true,
-        error: None,
-        vm,
-        vm_error,
-        delegate: Some(delegate),
-        disk: Some(disk),
-    })
-}
-
-fn query_remote_node(node: &str) -> NodeStatus {
-    let output = match run_remote_sb(node, ["_node", "status"], None, &["-o", "ConnectTimeout=5"]) {
-        Ok(output) => output,
-        Err(error) => return NodeStatus::unreachable(node, error.to_string()),
-    };
-    if !output.status.success() {
-        return NodeStatus::unreachable(node, output_detail(&output));
-    }
-    match serde_json::from_slice::<NodeStatus>(&output.stdout) {
-        Ok(mut status) => {
-            status.node = node.to_string();
-            status.reachable = true;
-            status
-        }
-        Err(error) => NodeStatus::unreachable(node, format!("无效 JSON: {error}")),
-    }
+    status.delegate = Some(delegate);
+    status.disk = Some(disk);
+    Ok(status)
 }
 
 fn find_bare_repos(repos_root: &Path) -> Vec<PathBuf> {
@@ -447,7 +432,7 @@ pub fn gc_local(
     })
 }
 
-pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
+pub fn cmd_nodes(cfg: &Config, msb: &Msb, tracer: &Tracer, args: NodesArgs) -> Result<i32> {
     let NodesArgs {
         node: target_node,
         json: as_json,
@@ -472,9 +457,9 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
         .iter()
         .map(|node| {
             if is_local_node(node) {
-                collect_local_node(cfg, msb, node)
+                tracer.span("node.probe", node, || collect_local_node(cfg, msb, node))
             } else {
-                Ok(query_remote_node(node))
+                Ok(probe::remote(node, false, tracer))
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -487,14 +472,8 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     for item in &results {
         let name = item.node.clone();
-        if !item.reachable {
-            let mut row = vec![name.clone(), "no".to_string()];
-            row.extend(std::iter::repeat_n("-".to_string(), 6));
-            rows.push(row);
-            if let Some(error) = item.error.as_deref().filter(|error| !error.is_empty()) {
-                eprintln!("[sb] 节点 {name} 不可达: {error}");
-            }
-            continue;
+        if let Some(error) = &item.error {
+            eprintln!("[sb] 节点 {name} {}: {error}", item.state.as_str());
         }
         let (vm_status, spec, context) = match item.vm.as_ref() {
             Some(vm) => {
@@ -508,22 +487,24 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
                 };
                 (status, spec, non_empty_or_dash(&vm.busy_label).to_string())
             }
-            None => ("error".to_string(), "-".to_string(), "-".to_string()),
+            None => ("-".to_string(), "-".to_string(), "-".to_string()),
         };
         let tasks_column = match item.delegate.as_ref() {
             Some(delegate) => format!("{}/{}", delegate.tasks_running, delegate.tasks_total),
-            None => "0/0".to_string(),
+            None => "-".to_string(),
         };
         let (delegate_disk, vm_disk) = match item.disk.as_ref() {
             Some(disk) => (
                 format_bytes(disk.tasks_bytes + disk.repos_bytes),
                 format_bytes(disk.msb_home_bytes + disk.mise_layer_bytes),
             ),
-            None => (format_bytes(0), format_bytes(0)),
+            None => ("-".to_string(), "-".to_string()),
         };
         rows.push(vec![
             name,
-            "yes".to_string(),
+            item.platform.clone().unwrap_or_else(|| "-".into()),
+            item.state.as_str().into(),
+            non_empty_or_dash(&item.missing_tools.join(",")).into(),
             vm_status,
             spec,
             context,
@@ -537,7 +518,9 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, args: NodesArgs) -> Result<i32> {
         format_table(
             &[
                 "NODE",
-                "REACHABLE",
+                "PLATFORM",
+                "STATE",
+                "MISSING",
                 "VM",
                 "SPEC",
                 "CTX",
@@ -613,8 +596,9 @@ pub fn cmd_gc(cfg: &Config, args: GcArgs) -> Result<i32> {
 
 pub fn cmd_internal(cfg: &Config, msb: &Msb, command: InternalNodeCommand) -> Result<i32> {
     match command {
-        InternalNodeCommand::Status => {
-            let data = collect_local_node(cfg, msb, &local_short_hostname())?;
+        InternalNodeCommand::Status | InternalNodeCommand::Probe { .. } => {
+            let brief = matches!(command, InternalNodeCommand::Probe { brief: true });
+            let data = collect_node(cfg, msb, &local_short_hostname(), brief)?;
             println!("{}", serde_json::to_string(&data)?);
             Ok(0)
         }

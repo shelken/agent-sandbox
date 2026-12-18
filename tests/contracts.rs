@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use sb::config::Config;
 use sb::config::yaml::load_value;
-use sb::delegate::nodes::gc_local;
+use sb::delegate::nodes::{NodeState, NodeStatus, gc_local};
 use sb::delegate::{
     AgentKind, DelegateMode, TaskStatus, normalize_repo, parse_positive_f64, validate_git_ref_name,
     validate_task_id,
@@ -530,6 +530,95 @@ fn desired_fingerprint_ignores_host_dirs_but_tracks_ceiling_fields() {
     assert!(mounts.contains(&expected_mise.as_str()));
     assert!(mounts.contains(&expected_runtime.as_str()));
     assert!(mounts.iter().all(|mount| !mount.contains("__SB_")));
+}
+
+#[test]
+fn node_probe_separates_host_errors_from_transport_and_leaves_home_untouched() {
+    let tmp = TempDir::new("node-probe");
+    let home = tmp.path().join("home");
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(find_in_path("uname").unwrap(), bin.join("uname")).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(SB_BIN)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&["nodes", "--node", "local", "--debug", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let nodes: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(nodes[0]["state"], "unhealthy");
+    assert_eq!(nodes[0]["reachable"], true);
+    assert_eq!(nodes[0]["missing_tools"], json!(["git", "msb", "gh"]));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("node.probe"));
+
+    let output = run(&["_node", "probe", "--brief"]);
+    assert!(output.status.success(), "{output:?}");
+    let brief: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(brief["protocol"], 1);
+    assert!(brief.get("disk").is_none());
+    assert!(brief.get("delegate").is_none());
+
+    let output = run(&["nodes", "--node", "example.invalid", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let nodes: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(nodes[0]["state"], "unreachable");
+    assert_eq!(nodes[0]["reachable"], false);
+    assert!(!home.exists());
+}
+
+#[test]
+fn remote_probe_contract_checks_protocol_and_delivery_requirements() {
+    let bare = NodeStatus::from_probe("worker", b"sb-host Linux x86_64 ok msb gh\n").unwrap();
+    assert_eq!(bare.state, NodeState::NotDeployed);
+    assert_eq!(bare.missing_tools, ["sb", "msb", "gh"]);
+    assert!(bare.require_mode(DelegateMode::Report).is_err());
+    let denied = NodeStatus::from_probe("worker", b"sb-host Linux aarch64 denied\n").unwrap();
+    assert_eq!(denied.state, NodeState::Unhealthy);
+    assert_eq!(denied.platform.as_deref(), Some("linux/arm64"));
+
+    let mut reply = json!({
+        "node": "remote", "reachable": true, "platform": "darwin/arm64",
+        "protocol": 1, "state": "ready", "missing_tools": ["gh"]
+    });
+    let parse = |reply: &Value| {
+        NodeStatus::from_probe("worker", &serde_json::to_vec(reply).unwrap()).unwrap()
+    };
+    let ready = parse(&reply);
+    assert_eq!(ready.node, "worker");
+    ready.require_mode(DelegateMode::Report).unwrap();
+    assert!(ready.require_mode(DelegateMode::Pr).is_err());
+    for version in [Value::Null, json!(0)] {
+        reply["protocol"] = version;
+        let incompatible = parse(&reply);
+        assert_eq!(incompatible.state, NodeState::Unhealthy);
+        assert!(incompatible.require_mode(DelegateMode::Report).is_err());
+    }
+}
+
+#[test]
+fn node_context_count_does_not_sweep_stale_directories() {
+    let tmp = TempDir::new("context-count");
+    let contexts = tmp.path().join("contexts");
+    let stale = contexts.join("stale");
+    fs::create_dir_all(&stale).unwrap();
+    let output = Command::new("bash")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/guest/launcher.sh"))
+        .arg("--count-live")
+        .env("SB_CONTEXTS_DIR", &contexts)
+        .env("SB_CONFIG_DIR", tmp.path())
+        .env("SB_DATA_DIR", tmp.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"0\n");
+    assert!(stale.is_dir());
+    assert!(!contexts.join(".slot.lock").exists());
 }
 
 #[test]
