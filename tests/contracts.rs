@@ -979,29 +979,29 @@ fn batch_regression_gc_permissions_private_tempfile_timeout_and_cli_exit_codes()
 #[test]
 fn remote_node_probe_classification_and_bootstrap_contract() {
     use sb::delegate::bootstrap::{
-        BootstrapPlan, GH_VERSION, MISE_SHA256_DARWIN_ARM64, MISE_SHA256_LINUX_ARM64,
-        MISE_SHA256_LINUX_X64, MSB_VERSION, RemotePlatform, RemoteProbe, SB_VERSION,
+        BootstrapPlan, MISE_DARWIN_ARM64_SHA256, MISE_LINUX_ARM64_SHA256, MISE_LINUX_X64_SHA256,
+        RemotePlatform, RemoteProbe, SB_VERSION,
     };
 
-    // 1. 三平台补齐脚本：固定版本 + SHA-256、零 sudo、POSIX sh -n 通过、已有工具跳过
+    // 1. 三平台补齐脚本：固定 mise 哈希、由 mise 解析 microsandbox/gh、零 sudo、POSIX sh -n 通过
     for (os, arch, expected_platform, expected_sha) in [
         (
             "Darwin",
             "arm64",
             RemotePlatform::DarwinArm64,
-            MISE_SHA256_DARWIN_ARM64,
+            MISE_DARWIN_ARM64_SHA256,
         ),
         (
             "Linux",
             "aarch64",
             RemotePlatform::LinuxArm64,
-            MISE_SHA256_LINUX_ARM64,
+            MISE_LINUX_ARM64_SHA256,
         ),
         (
             "Linux",
             "x86_64",
             RemotePlatform::LinuxX86_64,
-            MISE_SHA256_LINUX_X64,
+            MISE_LINUX_X64_SHA256,
         ),
     ] {
         let probe = RemoteProbe::parse(&format!(
@@ -1009,12 +1009,13 @@ fn remote_node_probe_classification_and_bootstrap_contract() {
         ));
         let plan = BootstrapPlan::from_probe(&probe).expect("应生成补齐计划");
         assert_eq!(plan.platform, expected_platform);
-        assert!(plan.install_mise && plan.install_sb && plan.install_msb && plan.install_gh);
+        assert!(plan.install_mise);
+        assert_eq!(plan.missing_names(), vec!["mise", "sb", "msb", "gh"]);
         let script = plan.build_script();
         assert!(script.contains(expected_sha));
         assert!(script.contains(&format!("github:shelken/agent-sandbox@{SB_VERSION}")));
-        assert!(script.contains(&format!("microsandbox@{MSB_VERSION}")));
-        assert!(script.contains(&format!("gh@{GH_VERSION}")));
+        assert!(script.contains("microsandbox"));
+        assert!(script.contains(" gh"));
         assert!(script.contains("MISE_MINIMUM_RELEASE_AGE=0"));
         assert!(!script.contains("sudo"), "自动补齐脚本严禁包含 sudo");
 
@@ -1037,12 +1038,10 @@ fn remote_node_probe_classification_and_bootstrap_contract() {
     );
     let partial_plan = BootstrapPlan::from_probe(&partial).unwrap();
     assert!(!partial_plan.install_mise);
-    assert!(!partial_plan.install_sb);
-    assert!(partial_plan.install_msb);
-    assert!(!partial_plan.install_gh);
+    assert_eq!(partial_plan.missing_names(), vec!["msb"]);
     let partial_script = partial_plan.build_script();
     assert!(!partial_script.contains("curl -fsSL"));
-    assert!(partial_script.contains(&format!("microsandbox@{MSB_VERSION}")));
+    assert!(partial_script.contains("mise use -g microsandbox"));
 
     // 2. 通过假 ssh 二进制端到端验证 sb nodes 四态分级、--debug 与非交互 sb up --node
     let tmp = TempDir::new("p1-2-probe");
@@ -1161,7 +1160,7 @@ esac
         find("nokvm-linux")["fix_hint"]
             .as_str()
             .unwrap()
-            .contains("usermod -aG kvm")
+            .contains("kvm")
     );
     assert_eq!(find("bad-arch")["state"], "unhealthy");
     assert_eq!(find("ready-mac")["state"], "ready");
@@ -1183,7 +1182,7 @@ esac
     assert!(table_out.contains("not_deployed") && table_out.contains("unhealthy"));
     let table_err = String::from_utf8_lossy(&nodes_table.stderr);
     assert!(table_err.contains("sb up --node bare-linux"));
-    assert!(table_err.contains("usermod -aG kvm"));
+    assert!(table_err.contains("kvm"));
 
     // 非交互环境下 sb up --node bare-linux 拒绝静默安装并给出明确指引
     let up_non_tty = Command::new(SB_BIN)

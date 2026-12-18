@@ -112,8 +112,6 @@ pub struct NodeStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_tools: Vec<String>,
@@ -136,7 +134,6 @@ impl NodeStatus {
             reachable: false,
             state: NodeState::Unreachable,
             platform: None,
-            detail: Some(error.clone()),
             fix_hint: None,
             missing_tools: Vec::new(),
             error: Some(error),
@@ -151,17 +148,16 @@ impl NodeStatus {
         node: &str,
         platform: String,
         missing_tools: Vec<String>,
-        detail: String,
+        reason: String,
     ) -> Self {
         Self {
             node: node.to_string(),
             reachable: true,
             state: NodeState::NotDeployed,
             platform: Some(platform),
-            detail: Some(detail),
             fix_hint: Some(format!("sb up --node {node}")),
             missing_tools,
-            error: None,
+            error: Some(reason),
             vm: None,
             vm_error: None,
             delegate: None,
@@ -172,7 +168,7 @@ impl NodeStatus {
     pub fn unhealthy(
         node: &str,
         platform: Option<String>,
-        detail: String,
+        reason: String,
         fix_hint: Option<String>,
     ) -> Self {
         Self {
@@ -180,10 +176,9 @@ impl NodeStatus {
             reachable: true,
             state: NodeState::Unhealthy,
             platform,
-            detail: Some(detail.clone()),
             fix_hint,
             missing_tools: Vec::new(),
-            error: Some(detail),
+            error: Some(reason),
             vm: None,
             vm_error: None,
             delegate: None,
@@ -302,17 +297,17 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
         mise_layer_bytes: dir_size_bytes(Path::new(&cfg.mise_host_dir)),
     };
     let msb_available = msb.bin().is_ok();
-    let (state, detail, fix_hint, missing_tools) = if !msb_available {
+    let (state, error, fix_hint, missing_tools) = if !msb_available {
         (
             NodeState::NotDeployed,
             Some("缺少 msb".to_string()),
             Some("sb up".to_string()),
             vec!["msb".to_string()],
         )
-    } else if let Some(error) = &vm_error {
+    } else if let Some(err) = &vm_error {
         (
             NodeState::Unhealthy,
-            Some(error.clone()),
+            Some(err.clone()),
             Some("sb doctor".to_string()),
             Vec::new(),
         )
@@ -324,10 +319,9 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
         reachable: true,
         state,
         platform: Some(local_platform_label()),
-        detail,
         fix_hint,
         missing_tools,
-        error: None,
+        error,
         vm,
         vm_error,
         delegate: Some(delegate),
@@ -580,12 +574,7 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, tracer: &Tracer, args: NodesArgs) -> R
             let mut row = vec![name.clone(), state_label.clone(), platform];
             row.extend(std::iter::repeat_n("-".to_string(), 6));
             rows.push(row);
-            let reason = item
-                .detail
-                .as_deref()
-                .or(item.error.as_deref())
-                .filter(|value| !value.is_empty());
-            if let Some(reason) = reason {
+            if let Some(reason) = item.error.as_deref().filter(|value| !value.is_empty()) {
                 let mut note = format!("[sb] 节点 {name} ({state_label}): {reason}");
                 if let Some(hint) = item.fix_hint.as_deref().filter(|value| !value.is_empty()) {
                     note.push_str(&format!(" | 建议: {hint}"));

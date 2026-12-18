@@ -24,6 +24,18 @@
       "depNameTemplate": "jdx/mise",
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^src\\/delegate\\/bootstrap\\.rs$/"
+      ],
+      "matchStrings": [
+        "pub const MISE_(?:DARWIN_ARM64|LINUX_ARM64|LINUX_X64)_VERSION: &str = \"(?<currentValue>v\\d+\\.\\d+\\.\\d+)\";\\s+pub const MISE_(?:DARWIN_ARM64|LINUX_ARM64|LINUX_X64)_SHA256: &str =\\s+\"(?<currentDigest>[a-f0-9]{64})\";"
+      ],
+      "depNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
