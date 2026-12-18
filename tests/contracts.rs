@@ -607,6 +607,13 @@ fn utility_parsers_delegate_validation_and_binary_cli_contract() {
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).lines().count() <= 50);
 
+    let version = Command::new(SB_BIN).arg("--version").output().unwrap();
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout),
+        format!("sb {}\n", env!("CARGO_PKG_VERSION"))
+    );
+
     let home = tmp.path().join("home");
     let xdg = tmp.path().join("xdg");
     let project = tmp.path().join("workspace/proj");
