@@ -976,105 +976,100 @@ fn batch_regression_gc_permissions_private_tempfile_timeout_and_cli_exit_codes()
     );
 }
 
+fn run_in_pty(
+    args: &[&str],
+    home: &Path,
+    xdg: &Path,
+    path_env: &str,
+    input: &str,
+) -> (i32, String) {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    use std::process::Stdio;
+    use std::ptr;
+    use std::thread;
+
+    let mut master_fd: libc::c_int = -1;
+    let mut slave_fd: libc::c_int = -1;
+    let rc = unsafe {
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, 0, "openpty failed");
+
+    let mut master = unsafe { fs::File::from_raw_fd(master_fd) };
+    let slave_in = unsafe { fs::File::from_raw_fd(slave_fd) };
+    let slave_out = slave_in.try_clone().unwrap();
+    let slave_err = slave_in.try_clone().unwrap();
+
+    let mut child = Command::new(SB_BIN)
+        .args(args)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", xdg)
+        .env("PATH", path_env)
+        .env_remove("SB_CONFIG")
+        .stdin(Stdio::from(slave_in))
+        .stdout(Stdio::from(slave_out))
+        .stderr(Stdio::from(slave_err))
+        .spawn()
+        .unwrap();
+
+    let mut reader = master.try_clone().unwrap();
+    let out_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    master.write_all(input.as_bytes()).unwrap();
+    master.flush().unwrap();
+    let status = child.wait().unwrap();
+    drop(master);
+    let output = out_handle.join().unwrap();
+    (status.code().unwrap_or(-1), output)
+}
+
 #[test]
 fn remote_node_probe_classification_and_bootstrap_contract() {
-    use sb::delegate::bootstrap::{BOOTSTRAP_SCRIPT, BootstrapPlan, sb_mise_spec};
-    use sb::delegate::probe::{PROBE_SCRIPT, Platform, ProbeReport};
-
-    // 1. 嵌入脚本 POSIX 语法检查 + 本机真实执行 probe.sh 自检
-    for (name, script) in [
-        ("probe.sh", PROBE_SCRIPT),
-        ("bootstrap.sh", BOOTSTRAP_SCRIPT),
-    ] {
-        assert!(!script.contains("sudo"), "{name} 严禁包含 sudo");
-        let syntax = Command::new("sh")
-            .arg("-n")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                child.stdin.take().unwrap().write_all(script.as_bytes())?;
-                child.wait()
-            })
-            .unwrap();
-        assert!(syntax.success(), "{name} 应通过 sh -n 语法检查");
-    }
-    let real_probe = Command::new("sh")
-        .arg("-s")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write;
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(PROBE_SCRIPT.as_bytes())?;
-            child.wait_with_output()
-        })
-        .unwrap();
-    assert!(real_probe.status.success());
-    let local_report = ProbeReport::parse(&String::from_utf8_lossy(&real_probe.stdout));
-    assert!(local_report.platform.is_some());
-    assert!(local_report.has_git);
-
-    // 2. 三平台参数计划生成（零版本/URL硬编码、已有工具自动跳过）
-    let expected_sb = sb_mise_spec();
-    assert!(expected_sb.starts_with("github:shelken/agent-sandbox@"));
-    for (os, arch, expected_platform) in [
-        ("Darwin", "arm64", Platform::DarwinArm64),
-        ("Linux", "aarch64", Platform::LinuxArm64),
-        ("Linux", "x86_64", Platform::LinuxX86_64),
-    ] {
-        let report = ProbeReport::parse(&format!(
-            "os={os}\narch={arch}\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=ok\n"
-        ));
-        let plan = BootstrapPlan::from_report(&report).expect("应生成补齐计划");
-        assert_eq!(plan.platform, expected_platform);
-        assert_eq!(plan.missing_names(), vec!["mise", "sb", "msb", "gh"]);
-        assert_eq!(
-            plan.script_args(),
-            vec![
-                expected_platform.label().to_string(),
-                "1".to_string(),
-                expected_sb.clone(),
-                "microsandbox".to_string(),
-                "gh".to_string(),
-            ]
-        );
-    }
-
-    let partial = ProbeReport::parse(
-        "os=Linux\narch=x86_64\nsb=/home/u/.local/share/mise/shims/sb\nmsb=\nmise=/usr/local/bin/mise\ngit=/usr/bin/git\ngh=/usr/bin/gh\ncurl=/usr/bin/curl\nkvm=ok\n",
-    );
-    let partial_plan = BootstrapPlan::from_report(&partial).unwrap();
-    assert_eq!(
-        partial_plan.script_args(),
-        vec!["linux/x86_64", "0", "microsandbox"]
-    );
-
-    // 2. 通过假 ssh 二进制端到端验证 sb nodes 四态分级、--debug 与非交互 sb up --node
+    // 通过假 ssh 二进制纯黑盒端到端验证：
+    // 1) sb nodes（--json / --debug / 表格）四态分级与脚本 POSIX 合规（禁 sudo）
+    // 2) 非交互 sb up --node 与 sb delegate run --node 拒绝静默安装
+    // 3) 交互终端下 sb up --node 支持 [y/N] 取消与确认补齐 + sb doctor + 复查就绪
     let tmp = TempDir::new("p1-2-probe");
     let home = tmp.path().join("home");
     let xdg = tmp.path().join("xdg");
     let fake_bin = tmp.path().join("bin");
+    let state_dir = tmp.path().join("state");
     fs::create_dir_all(&home).unwrap();
     fs::create_dir_all(xdg.join("sb")).unwrap();
     fs::create_dir_all(&fake_bin).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
 
     let cfg_path = xdg.join("sb/config.yaml");
     fs::write(
         &cfg_path,
-        "mount_roots:\n  - ~/workspace\ndelegate:\n  nodes:\n    - down-host\n    - bare-linux\n    - nokvm-linux\n    - bad-arch\n    - ready-mac\n",
+        "mount_roots:\n  - ~/workspace\ndelegate:\n  nodes:\n    - down-host\n    - bare-linux\n    - partial-arm64\n    - nokvm-linux\n    - nogit-linux\n    - bad-arch\n    - ready-mac\n",
     )
     .unwrap();
 
     let fake_ssh = fake_bin.join("ssh");
     fs::write(
         &fake_ssh,
-        r#"#!/bin/sh
+        format!(
+            r#"#!/bin/sh
 set -eu
+STATE_DIR="{state_dir}"
 host=""
 cmd=""
 while [ "$#" -gt 0 ]; do
@@ -1091,34 +1086,90 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+check_stdin_script() {{
+  script_file="$STATE_DIR/last-script.sh"
+  cat > "$script_file"
+  if grep -q 'sudo' "$script_file"; then
+    echo "forbidden sudo in remote script" >&2
+    exit 98
+  fi
+  sh -n "$script_file"
+}}
+
 case "$host" in
   down-host)
     echo "ssh: connect to host down-host port 22: Operation timed out" >&2
     exit 255
     ;;
   bare-linux)
-    if [ "$cmd" = "sh -s" ]; then
-      printf 'os=Linux\narch=x86_64\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=ok\n'
-      exit 0
-    fi
+    case "$cmd" in
+      *"sh -s -- "*)
+        check_stdin_script
+        printf '%s\n' "$cmd" > "$STATE_DIR/bare-linux.install-cmd"
+        touch "$STATE_DIR/bare-linux.installed"
+        echo "installed tools"
+        exit 0
+        ;;
+      *"sh -s"*)
+        check_stdin_script
+        if [ -f "$STATE_DIR/bare-linux.installed" ]; then
+          printf 'os=Linux\narch=x86_64\ngit=/usr/bin/git\nsb=/home/u/.local/share/mise/shims/sb\nmsb=/home/u/.local/share/mise/shims/msb\nkvm=ok\n'
+        else
+          printf 'os=Linux\narch=x86_64\ngit=/usr/bin/git\nsb=\nmsb=\nkvm=ok\n'
+        fi
+        exit 0
+        ;;
+      *"doctor"*)
+        touch "$STATE_DIR/bare-linux.doctored"
+        echo "doctor ok"
+        exit 0
+        ;;
+      *"_node"*)
+        printf '{{"node":"bare-linux","reachable":true,"vm":{{"vm_name":"sb-main","status":"Stopped","cpus":"4","memory":"8G","vm_fingerprint":"abc","current_fingerprint":"abc","ceiling_match":"consistent","busy_contexts":0,"busy_label":"idle","missing_tools":[],"missing_label":"无"}},"delegate":{{"root_dir":"/tmp","tasks_total":0,"tasks_running":0,"tasks_failed":0,"worktrees":0}},"disk":{{"tasks_bytes":0,"repos_bytes":0,"msb_home_bytes":0,"mise_layer_bytes":0}}}}\n'
+        exit 0
+        ;;
+    esac
     echo "unexpected remote command on bare-linux: $cmd" >&2
     exit 99
     ;;
+  partial-arm64)
+    case "$cmd" in
+      *"sh -s"*)
+        check_stdin_script
+        printf 'os=Linux\narch=aarch64\ngit=/usr/bin/git\nsb=/usr/local/bin/sb\nmsb=\nkvm=ok\n'
+        exit 0
+        ;;
+    esac
+    exit 99
+    ;;
   nokvm-linux)
-    printf 'os=Linux\narch=x86_64\nsb=\nmsb=\nmise=/usr/bin/mise\ngit=/usr/bin/git\ngh=/usr/bin/gh\ncurl=/usr/bin/curl\nkvm=no_perm\n'
+    check_stdin_script
+    printf 'os=Linux\narch=x86_64\ngit=/usr/bin/git\nsb=\nmsb=\nkvm=no_perm\n'
+    exit 0
+    ;;
+  nogit-linux)
+    check_stdin_script
+    printf 'os=Linux\narch=x86_64\ngit=\nsb=/opt/bin/sb\nmsb=/opt/bin/msb\nkvm=ok\n'
     exit 0
     ;;
   bad-arch)
-    printf 'os=Darwin\narch=x86_64\nsb=\nmsb=\nmise=\ngit=/usr/bin/git\ngh=\ncurl=/usr/bin/curl\nkvm=na\n'
+    check_stdin_script
+    printf 'os=Darwin\narch=x86_64\ngit=/usr/bin/git\nsb=\nmsb=\nkvm=na\n'
     exit 0
     ;;
   ready-mac)
-    if printf '%s' "$cmd" | grep -q '_node'; then
-      printf '{"node":"ready-mac","reachable":true,"vm":{"vm_name":"sb-main","status":"Running","cpus":"4","memory":"8G","vm_fingerprint":"abc","current_fingerprint":"abc","ceiling_match":"consistent","busy_contexts":0,"busy_label":"idle","missing_tools":[],"missing_label":"无"},"delegate":{"root_dir":"/tmp","tasks_total":2,"tasks_running":1,"tasks_failed":0,"worktrees":1},"disk":{"tasks_bytes":1024,"repos_bytes":2048,"msb_home_bytes":4096,"mise_layer_bytes":8192}}\n'
-      exit 0
-    fi
-    printf 'os=Darwin\narch=arm64\nsb=/opt/bin/sb\nmsb=/opt/bin/msb\nmise=/opt/bin/mise\ngit=/usr/bin/git\ngh=/opt/bin/gh\ncurl=/usr/bin/curl\nkvm=na\nsb_ver=sb 0.1.0\n'
-    exit 0
+    case "$cmd" in
+      *"_node"*)
+        printf '{{"node":"ready-mac","reachable":true,"vm":{{"vm_name":"sb-main","status":"Running","cpus":"4","memory":"8G","vm_fingerprint":"abc","current_fingerprint":"abc","ceiling_match":"consistent","busy_contexts":0,"busy_label":"idle","missing_tools":[],"missing_label":"无"}},"delegate":{{"root_dir":"/tmp","tasks_total":2,"tasks_running":1,"tasks_failed":0,"worktrees":1}},"disk":{{"tasks_bytes":1024,"repos_bytes":2048,"msb_home_bytes":4096,"mise_layer_bytes":8192}}}}\n'
+        exit 0
+        ;;
+      *"sh -s"*)
+        check_stdin_script
+        printf 'os=Darwin\narch=arm64\ngit=/usr/bin/git\nsb=/opt/bin/sb\nmsb=/opt/bin/msb\nkvm=na\n'
+        exit 0
+        ;;
+    esac
+    exit 99
     ;;
   *)
     echo "unknown host $host" >&2
@@ -1126,6 +1177,8 @@ case "$host" in
     ;;
 esac
 "#,
+            state_dir = state_dir.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1162,16 +1215,23 @@ esac
     assert_eq!(find("down-host")["reachable"], false);
     assert_eq!(find("bare-linux")["state"], "not_deployed");
     assert_eq!(find("bare-linux")["platform"], "linux/x86_64");
-    assert_eq!(
-        find("bare-linux")["missing_tools"],
-        json!(["mise", "sb", "msb", "gh"])
-    );
+    assert_eq!(find("bare-linux")["missing_tools"], json!(["sb", "msb"]));
+    assert_eq!(find("partial-arm64")["state"], "not_deployed");
+    assert_eq!(find("partial-arm64")["platform"], "linux/arm64");
+    assert_eq!(find("partial-arm64")["missing_tools"], json!(["msb"]));
     assert_eq!(find("nokvm-linux")["state"], "unhealthy");
     assert!(
         find("nokvm-linux")["error"]
             .as_str()
             .unwrap()
             .contains("kvm")
+    );
+    assert_eq!(find("nogit-linux")["state"], "unhealthy");
+    assert!(
+        find("nogit-linux")["error"]
+            .as_str()
+            .unwrap()
+            .contains("git")
     );
     assert_eq!(find("bad-arch")["state"], "unhealthy");
     assert_eq!(find("ready-mac")["state"], "ready");
@@ -1195,21 +1255,67 @@ esac
     assert!(table_err.contains("sb up --node bare-linux"));
     assert!(table_err.contains("kvm"));
 
-    // 非交互环境下 sb up --node bare-linux 拒绝静默安装并给出明确指引
-    let up_non_tty = Command::new(SB_BIN)
-        .args(["up", "--node", "bare-linux"])
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg)
-        .env("PATH", &path_env)
-        .env_remove("SB_CONFIG")
-        .output()
-        .unwrap();
-    assert!(!up_non_tty.status.success());
-    let up_err = String::from_utf8_lossy(&up_non_tty.stderr);
-    assert!(up_err.contains("非交互环境无法确认安装"), "stderr={up_err}");
+    // 非交互环境下 sb up --node 与 sb delegate run --node 均拒绝静默安装
+    for args in [
+        vec!["up", "--node", "bare-linux"],
+        vec![
+            "delegate",
+            "run",
+            "--node",
+            "bare-linux",
+            "--repo",
+            "https://github.com/example/repo",
+            "--base",
+            "main",
+            "--mode",
+            "report",
+            "check",
+        ],
+    ] {
+        let out = Command::new(SB_BIN)
+            .args(&args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("PATH", &path_env)
+            .env_remove("SB_CONFIG")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "args={args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("非交互环境无法确认安装"), "stderr={err}");
+        assert!(err.contains("sb up --node bare-linux"), "stderr={err}");
+    }
+    assert!(!state_dir.join("bare-linux.installed").exists());
+
+    // 交互终端拒绝 [y/N] 时取消且不执行安装
+    let (cancel_rc, cancel_out) = run_in_pty(
+        &["up", "--node", "bare-linux"],
+        &home,
+        &xdg,
+        &path_env,
+        "n\n",
+    );
+    assert_ne!(cancel_rc, 0, "output={cancel_out}");
+    assert!(cancel_out.contains("已取消"), "output={cancel_out}");
+    assert!(!state_dir.join("bare-linux.installed").exists());
+
+    // 交互终端输入 y 后执行安装 + sb doctor + 复查进入 ready
+    let (ok_rc, ok_out) = run_in_pty(
+        &["up", "--node", "bare-linux"],
+        &home,
+        &xdg,
+        &path_env,
+        "y\n",
+    );
+    assert_eq!(ok_rc, 0, "output={ok_out}");
+    assert!(ok_out.contains("已就绪"), "output={ok_out}");
+    assert!(state_dir.join("bare-linux.installed").exists());
+    assert!(state_dir.join("bare-linux.doctored").exists());
+    let install_cmd = fs::read_to_string(state_dir.join("bare-linux.install-cmd")).unwrap();
     assert!(
-        up_err.contains("sb up --node bare-linux"),
-        "stderr={up_err}"
+        install_cmd.contains("github:shelken/agent-sandbox")
+            && install_cmd.contains("microsandbox"),
+        "install_cmd={install_cmd}"
     );
 
     // sb up --node ready-mac 直接返回成功（零重装）

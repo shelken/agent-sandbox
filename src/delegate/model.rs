@@ -12,9 +12,109 @@ use serde::{Deserialize, Serialize};
 use crate::bail;
 use crate::config::Config;
 use crate::error::Result;
+use crate::runtime::StatusData;
 use crate::util::{
     is_executable, random_hex, sha256_hex, utc_compact_stamp, utc_now_iso, write_atomic,
 };
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegateStats {
+    pub root_dir: String,
+    pub tasks_total: i64,
+    pub tasks_running: i64,
+    pub tasks_failed: i64,
+    pub worktrees: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskStats {
+    pub tasks_bytes: i64,
+    pub repos_bytes: i64,
+    pub msb_home_bytes: i64,
+    pub mise_layer_bytes: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeState {
+    #[default]
+    Ready,
+    NotDeployed,
+    Unhealthy,
+    Unreachable,
+}
+
+impl fmt::Display for NodeState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Ready => "ready",
+            Self::NotDeployed => "not_deployed",
+            Self::Unhealthy => "unhealthy",
+            Self::Unreachable => "unreachable",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NodeStatus {
+    pub node: String,
+    pub reachable: bool,
+    #[serde(default)]
+    pub state: NodeState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub vm: Option<StatusData>,
+    #[serde(default)]
+    pub vm_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate: Option<DelegateStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<DiskStats>,
+}
+
+impl NodeStatus {
+    pub fn unreachable(node: &str, error: String) -> Self {
+        Self {
+            node: node.to_string(),
+            state: NodeState::Unreachable,
+            error: Some(error),
+            ..Self::default()
+        }
+    }
+
+    pub fn not_deployed(
+        node: &str,
+        platform: String,
+        missing_tools: Vec<String>,
+        reason: String,
+    ) -> Self {
+        Self {
+            node: node.to_string(),
+            reachable: true,
+            state: NodeState::NotDeployed,
+            platform: Some(platform),
+            missing_tools,
+            error: Some(reason),
+            ..Self::default()
+        }
+    }
+
+    pub fn unhealthy(node: &str, platform: Option<String>, reason: String) -> Self {
+        Self {
+            node: node.to_string(),
+            reachable: true,
+            state: NodeState::Unhealthy,
+            platform,
+            error: Some(reason),
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]

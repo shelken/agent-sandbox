@@ -136,7 +136,17 @@ impl<'a> Msb<'a> {
                 self.cfg.home
             )));
         }
-        resolve_executable("msb", &extra)
+        if let Some(found) = resolve_executable("msb", &extra) {
+            return Some(found);
+        }
+        // 关闭 mise global shims 时通过 mise which 定位已安装的 msb
+        let mise = find_in_path("mise")?;
+        let output = Command::new(mise).args(["which", "msb"]).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+        path.is_file().then_some(path)
     }
 
     fn find_sec_run(&self) -> Option<PathBuf> {

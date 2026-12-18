@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,14 +10,17 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::config::Config;
 use crate::error::Result;
 use crate::obs::Tracer;
+use crate::runtime;
 use crate::runtime::locks::{FileLock, LockError};
 use crate::runtime::msb::Msb;
-use crate::runtime::{self, StatusData};
 use crate::util::{non_empty_or_dash, parse_iso_timestamp, real_path};
 
-use super::model::{TaskMeta, iter_local_tasks, lock_path, repo_cache_path, tasks_root};
+use super::model::{
+    DelegateStats, DiskStats, NodeState, NodeStatus, TaskMeta, iter_local_tasks, lock_path,
+    repo_cache_path, tasks_root,
+};
 use super::parse_nonneg_f64;
-use super::probe::{local_platform_label, probe_remote};
+use super::probe::probe_remote;
 use super::remote::{fetch_remote_json, format_table, is_local_node, local_short_hostname};
 
 #[derive(Args)]
@@ -65,116 +67,16 @@ pub enum InternalNodeCommand {
     Gc(GcOptions),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DelegateStats {
-    pub root_dir: String,
-    pub tasks_total: i64,
-    pub tasks_running: i64,
-    pub tasks_failed: i64,
-    pub worktrees: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DiskStats {
-    pub tasks_bytes: i64,
-    pub repos_bytes: i64,
-    pub msb_home_bytes: i64,
-    pub mise_layer_bytes: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NodeState {
-    #[default]
-    Ready,
-    NotDeployed,
-    Unhealthy,
-    Unreachable,
-}
-
-impl fmt::Display for NodeState {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Ready => "ready",
-            Self::NotDeployed => "not_deployed",
-            Self::Unhealthy => "unhealthy",
-            Self::Unreachable => "unreachable",
-        })
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NodeStatus {
-    pub node: String,
-    pub reachable: bool,
-    #[serde(default)]
-    pub state: NodeState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub platform: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub missing_tools: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub vm: Option<StatusData>,
-    #[serde(default)]
-    pub vm_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delegate: Option<DelegateStats>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk: Option<DiskStats>,
-}
-
-impl NodeStatus {
-    pub fn unreachable(node: &str, error: String) -> Self {
-        Self {
-            node: node.to_string(),
-            reachable: false,
-            state: NodeState::Unreachable,
-            platform: None,
-            missing_tools: Vec::new(),
-            error: Some(error),
-            vm: None,
-            vm_error: None,
-            delegate: None,
-            disk: None,
-        }
-    }
-
-    pub fn not_deployed(
-        node: &str,
-        platform: String,
-        missing_tools: Vec<String>,
-        reason: String,
-    ) -> Self {
-        Self {
-            node: node.to_string(),
-            reachable: true,
-            state: NodeState::NotDeployed,
-            platform: Some(platform),
-            missing_tools,
-            error: Some(reason),
-            vm: None,
-            vm_error: None,
-            delegate: None,
-            disk: None,
-        }
-    }
-
-    pub fn unhealthy(node: &str, platform: Option<String>, reason: String) -> Self {
-        Self {
-            node: node.to_string(),
-            reachable: true,
-            state: NodeState::Unhealthy,
-            platform,
-            missing_tools: Vec::new(),
-            error: Some(reason),
-            vm: None,
-            vm_error: None,
-            delegate: None,
-            disk: None,
-        }
-    }
+fn local_platform_label() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{os}/{arch}")
 }
 
 fn whole_days(days: f64) -> Option<i64> {
@@ -251,9 +153,14 @@ fn format_days(days: f64) -> String {
 }
 
 pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<NodeStatus> {
-    let (vm, vm_error) = match runtime::status_data(cfg, msb) {
-        Ok(data) => (Some(data), None),
-        Err(error) => (None, Some(error.to_string())),
+    let msb_available = msb.bin().is_ok();
+    let (vm, vm_error) = if msb_available {
+        match runtime::status_data(cfg, msb) {
+            Ok(data) => (Some(data), None),
+            Err(error) => (None, Some(error.to_string())),
+        }
+    } else {
+        (None, None)
     };
 
     let task_root = tasks_root(cfg);
@@ -286,7 +193,6 @@ pub fn collect_local_node(cfg: &Config, msb: &Msb, node_name: &str) -> Result<No
         msb_home_bytes: dir_size_bytes(Path::new(&cfg.msb_home)),
         mise_layer_bytes: dir_size_bytes(Path::new(&cfg.mise_host_dir)),
     };
-    let msb_available = msb.bin().is_ok();
     let (state, error, missing_tools) = if !msb_available {
         (
             NodeState::NotDeployed,
@@ -537,7 +443,7 @@ pub fn cmd_nodes(cfg: &Config, msb: &Msb, tracer: &Tracer, args: NodesArgs) -> R
             if is_local_node(node) {
                 tracer.span("probe", node, || collect_local_node(cfg, msb, node))
             } else {
-                Ok(probe_remote(node, tracer).0)
+                Ok(probe_remote(node, tracer))
             }
         })
         .collect::<Result<Vec<_>>>()?;

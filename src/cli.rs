@@ -353,7 +353,9 @@ pub fn run(argv: Vec<String>) -> i32 {
             Command::Doctor => doctor(&cfg, &msb),
             Command::Up { node } => {
                 if let Some(node) = node.filter(|name| !delegate::remote::is_local_node(name)) {
-                    delegate::bootstrap::ensure_remote_ready(&node, &tracer)?;
+                    if !delegate::probe::ensure_remote_ready(&node, &tracer)? {
+                        eprintln!("[sb] 节点 {node} 已就绪");
+                    }
                 } else {
                     msb.ensure_installed()?;
                     tracer.span("vm", "ensure", || runtime::ensure(&cfg, &msb))?;
