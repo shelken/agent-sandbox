@@ -21,12 +21,20 @@ RUN set -eux; \
       openssh-client; \
     rm -rf /var/lib/apt/lists/*
 
-ARG MISE_VERSION=v2026.12.10
-ARG MISE_SHA256=082f139671d9595461e7c26f2847b076c55b58823d539265da9aaa85a4e962ad
+ARG TARGETARCH
+ARG MISE_ARM64_VERSION=v2026.12.10
+ARG MISE_ARM64_SHA256=082f139671d9595461e7c26f2847b076c55b58823d539265da9aaa85a4e962ad
+ARG MISE_AMD64_VERSION=v2026.12.10
+ARG MISE_AMD64_SHA256=c8e14b5921c56735417a9d9b5e54f18d829f26905a142d3584a7dace80b21b98
 
 RUN set -eux; \
+    case "${TARGETARCH:-}" in \
+      arm64) mise_ver="${MISE_ARM64_VERSION}"; mise_arch="arm64"; mise_sha256="${MISE_ARM64_SHA256}" ;; \
+      amd64) mise_ver="${MISE_AMD64_VERSION}"; mise_arch="x64"; mise_sha256="${MISE_AMD64_SHA256}" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH:-unset}" >&2; exit 1 ;; \
+    esac; \
     curl -fsSL -o /tmp/mise \
-      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-arm64-musl"; \
-    echo "${MISE_SHA256}  /tmp/mise" | sha256sum -c -; \
+      "https://github.com/jdx/mise/releases/download/${mise_ver}/mise-${mise_ver}-linux-${mise_arch}-musl"; \
+    echo "${mise_sha256}  /tmp/mise" | sha256sum -c -; \
     install -Dm755 /tmp/mise /usr/local/bin/mise; \
     rm -f /tmp/mise

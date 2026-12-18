@@ -22,7 +22,16 @@ concurrency:
 jobs:
   guest-oci:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    name: guest-oci (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - &checkout
@@ -35,17 +44,26 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo umoci
 
       - &build
-        name: Build and inspect the Linux ARM64 image
+        name: Build and inspect the Linux ${{ matrix.arch }} image
         run: |
-          docker build --platform linux/arm64 -t sb-guest:ci image
-          bash image/inspect.sh docker-daemon:sb-guest:ci
+          docker build --platform "linux/${{ matrix.arch }}" --build-arg "TARGETARCH=${{ matrix.arch }}" -t sb-guest:ci image
+          bash image/inspect.sh docker-daemon:sb-guest:ci "${{ matrix.arch }}"
 
-  publish:
+  publish-arch:
     if: >-
       github.repository == 'shelken/agent-sandbox' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    name: publish-arch (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -54,7 +72,40 @@ jobs:
       - *checkout
       - *install-tools
       - *build
-      - name: Push the inspected image to GHCR
+      - name: Push Linux ${{ matrix.arch }} image to GHCR
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash image/publish.sh
+        run: bash image/publish.sh arch "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest-${{ matrix.arch }}.txt
+          if-no-files-found: error
+
+  publish:
+    if: >-
+      github.repository == 'shelken/agent-sandbox' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: publish-arch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *checkout
+      - name: Install skopeo
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: guest-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: Publish multi-arch OCI index to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          arm64_digest=$(<"$RUNNER_TEMP/digests/digest-arm64.txt")
+          amd64_digest=$(<"$RUNNER_TEMP/digests/digest-amd64.txt")
+          bash image/publish.sh index "$arm64_digest" "$amd64_digest"
