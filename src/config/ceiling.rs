@@ -120,13 +120,14 @@ fn default_memory() -> String {
     "8G".to_string()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct Ceiling {
     pub image: String,
     pub cpus: i64,
     pub memory: String,
     pub volume_name: String,
     pub volume_size: String,
+    #[serde(skip)]
     pub mount_roots: Vec<String>,
     pub network: Map<String, Value>,
     pub default_grants: Vec<String>,

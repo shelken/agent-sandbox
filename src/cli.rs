@@ -72,6 +72,8 @@ enum Command {
     Trust,
     /// 在当前项目执行上下文内运行命令
     Run {
+        #[arg(long, hide = true)]
+        runtime_stdin: bool,
         #[arg(short = 't')]
         tty: bool,
 
@@ -369,7 +371,18 @@ pub fn run(argv: Vec<String>) -> i32 {
             Command::Plan { json } => plan_command(&cfg, &tracer, json),
             Command::Trust => trust(&cfg, &tracer),
             Command::Sync => sync_command(&cfg, &msb, &tracer),
-            Command::Run { tty, cmd } => run_cmd(&cfg, &msb, &tracer, tty, cmd),
+            Command::Run {
+                runtime_stdin: true,
+                tty,
+                cmd,
+            } => {
+                let context: delegate::bundle::RunContext = delegate::bundle::read_stdin()?;
+                let mut cfg = cfg;
+                context.apply(&mut cfg)?;
+                let msb = Msb::for_dispatch(&cfg, &context.secrets);
+                run_cmd(&cfg, &msb, &tracer, tty, cmd)
+            }
+            Command::Run { tty, cmd, .. } => run_cmd(&cfg, &msb, &tracer, tty, cmd),
             Command::Shell { args } => run_cmd(
                 &cfg,
                 &msb,

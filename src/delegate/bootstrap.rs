@@ -127,10 +127,10 @@ fn install(status: &NodeStatus, include_gh: bool) -> Result<()> {
 }
 
 pub(crate) fn up(node: &str, tracer: &Tracer) -> Result<()> {
-    prepare(node, Purpose::Up, tracer)
+    prepare(node, Purpose::Up, tracer).map(|_| ())
 }
 
-pub(super) fn prepare(node: &str, purpose: Purpose, tracer: &Tracer) -> Result<()> {
+pub(super) fn prepare(node: &str, purpose: Purpose, tracer: &Tracer) -> Result<NodeStatus> {
     let status = probe::remote(node, purpose, tracer);
     let mode = match purpose {
         Purpose::Dispatch(mode) => mode,
@@ -139,7 +139,7 @@ pub(super) fn prepare(node: &str, purpose: Purpose, tracer: &Tracer) -> Result<(
     if !matches!(status.state, NodeState::NotDeployed | NodeState::Ready)
         || (mode == DelegateMode::Pr && status.gh_error.is_some())
     {
-        return status.require_mode(mode);
+        status.require_mode(mode)?;
     }
 
     let need_gh = mode == DelegateMode::Pr && status.missing_tools.iter().any(|t| t == "gh");
@@ -147,7 +147,7 @@ pub(super) fn prepare(node: &str, purpose: Purpose, tracer: &Tracer) -> Result<(
     if needs_install {
         tracer.span("bootstrap.install", node, || install(&status, need_gh))?;
     } else if purpose != Purpose::Up {
-        return Ok(());
+        return Ok(status);
     }
 
     let output = tracer.span("bootstrap.doctor", node, || {
@@ -160,7 +160,9 @@ pub(super) fn prepare(node: &str, purpose: Purpose, tracer: &Tracer) -> Result<(
         );
     }
     if needs_install {
-        probe::remote(node, purpose, tracer).require_mode(mode)?;
+        let ready = probe::remote(node, purpose, tracer);
+        ready.require_mode(mode)?;
+        return Ok(ready);
     }
-    Ok(())
+    Ok(status)
 }

@@ -76,6 +76,7 @@ impl MsbInspect {
 pub struct Msb<'a> {
     cfg: &'a Config,
     bin: OnceCell<PathBuf>,
+    pub(super) runtime_secrets: Option<&'a BTreeMap<String, String>>,
 }
 
 fn stderr_stdio() -> Result<Stdio> {
@@ -88,6 +89,14 @@ impl<'a> Msb<'a> {
         Self {
             cfg,
             bin: OnceCell::new(),
+            runtime_secrets: None,
+        }
+    }
+
+    pub(crate) fn for_dispatch(cfg: &'a Config, secrets: &'a BTreeMap<String, String>) -> Self {
+        Self {
+            runtime_secrets: Some(secrets),
+            ..Self::new(cfg)
         }
     }
 
@@ -144,7 +153,7 @@ impl<'a> Msb<'a> {
         output.status.success().then_some(shim)
     }
 
-    fn find_sec_run(&self) -> Option<PathBuf> {
+    pub(crate) fn find_sec_run(&self) -> Option<PathBuf> {
         let mut extra = Vec::new();
         if !self.cfg.home.is_empty() {
             extra.push(PathBuf::from(format!("{}/.nix-profile/bin", self.cfg.home)));
@@ -211,7 +220,9 @@ impl<'a> Msb<'a> {
         if subcmd != "doctor" {
             self.ensure_config()?;
         }
-        let wrap_credentials = matches!(subcmd, "create" | "start") && self.cfg.host_credentials;
+        let starting = matches!(subcmd, "create" | "start");
+        let wrap_credentials =
+            starting && self.cfg.host_credentials && self.runtime_secrets.is_none();
         let mut command = if wrap_credentials && let Some(sec_run) = self.find_sec_run() {
             let mut command = Command::new(sec_run);
             command.arg(self.bin()?);
@@ -228,6 +239,9 @@ impl<'a> Msb<'a> {
                 })?;
                 command.env(name, text.trim());
             }
+        }
+        if starting && let Some(secrets) = self.runtime_secrets {
+            command.envs(secrets);
         }
         if to_stderr {
             command.stdout(stderr_stdio()?);

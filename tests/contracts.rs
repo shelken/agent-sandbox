@@ -619,6 +619,105 @@ fn remote_probe_contract_checks_protocol_and_delivery_requirements() {
 }
 
 #[test]
+fn dispatch_pins_snapshot_and_keeps_credentials_out_of_task_files() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sb::delegate::model::wait_local_task;
+    use std::process::Stdio;
+
+    let tmp = TempDir::new("dispatch");
+    let home = tmp.path().join("home");
+    let xdg = tmp.path().join("xdg");
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    write_config(&xdg, "delegate:\n  root_dir: ~/tasks-root\n");
+    let env = base_env(&home, &xdg);
+    let cfg = Config::load_from_env(&env).unwrap();
+    let token = random_hex(32);
+    let mut ceiling = cfg.ceiling.clone();
+    ceiling
+        .secrets
+        .insert("MODEL_KEY".into(), json!({"allow":["api.example.org"]}));
+    let id = "20260101-123456-abcd";
+    let name = ".pi/agent/models.json";
+    let data = r#"{"apiKey":"$MODEL_KEY"}"#;
+    let version = format!(
+        "v-{}",
+        &sha256_hex(
+            format!("{name}\0{mode}{}\n", sha256_hex(data.as_bytes()), mode = 0).as_bytes()
+        )[..16]
+    );
+    let mut input = json!({
+        "task":{"id":id,"node":"worker","mode":"report","repo":repo,"owner_repo":null,
+                "base":"missing","branch":"test","agent":"pi","task":"read"},
+        "runtime":{"run":{"ceiling":ceiling,"version":version,"secrets":{"MODEL_KEY":token}},
+                   "github":null},
+        "files":{(name):[STANDARD.encode(data),false]}
+    });
+    let dispatch = |request: &Value| {
+        let mut child = Command::new(SB_BIN)
+            .args(["_delegate", "dispatch"])
+            .env_clear()
+            .envs(&env)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), request).unwrap();
+        let result = child.wait_with_output().unwrap();
+        for bytes in [&result.stdout, &result.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains(&token));
+        }
+        result
+    };
+    let root = Path::new(&cfg.msb_home).join("delegate-config");
+    let mut invalid = input.clone();
+    invalid["task"]["task"] = json!(token);
+    assert!(!dispatch(&invalid).status.success());
+    invalid = input.clone();
+    invalid["files"][name][0] = json!(STANDARD.encode(r#"{"apiKey":"inline"}"#));
+    let rejected = dispatch(&invalid);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("已声明的环境变量"));
+    invalid["files"][name][0] = json!("e30=");
+    assert!(!dispatch(&invalid).status.success());
+    invalid = input.clone();
+    invalid["files"] = Value::Null;
+    assert!(!dispatch(&invalid).status.success());
+    assert!(!root.exists());
+
+    for task_id in [id, "20260101-123456-bbbb"] {
+        input["task"]["id"] = json!(task_id);
+        let result = dispatch(&input);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let task = wait_local_task(&cfg, task_id, 10.0, 0.05).unwrap();
+        assert_eq!(task.meta.status, TaskStatus::Failed);
+        let reason = if find_in_path("msb").is_some() {
+            "base_missing"
+        } else {
+            "env_missing"
+        };
+        assert_eq!(task.meta.reason.as_deref(), Some(reason));
+        let dir = Path::new(&cfg.delegate_root_dir)
+            .join("tasks")
+            .join(task_id);
+        for file in ["meta.json", "prompt.md", "log"] {
+            assert!(!fs::read_to_string(dir.join(file)).unwrap().contains(&token));
+        }
+        assert_eq!(
+            fs::read_to_string(root.join(&version).join(name)).unwrap(),
+            data
+        );
+        input["files"] = Value::Null;
+    }
+}
+
+#[test]
 fn remote_command_skips_stale_mise_shims_in_inherited_path() {
     let tmp = TempDir::new("remote-path");
     let shims = tmp.path().join(".local/share/mise/shims");

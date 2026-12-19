@@ -8,6 +8,7 @@ name = "sb"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 saphyr = "0.4"

@@ -59,6 +59,7 @@ mkdir -p "$SB_DATA_DIR/mise" "$XDG_DATA_HOME/mise" "$XDG_CACHE_HOME/mise" "$XDG_
 "#;
 
 type Entry = (Vec<u8>, bool);
+pub(crate) type Entries = BTreeMap<String, Entry>;
 
 fn excluded(name: &str) -> bool {
     EXCLUDED.contains(&name)
@@ -104,8 +105,8 @@ fn collect_files(
     Ok(())
 }
 
-fn collect_agent(home: &str) -> Result<(BTreeMap<String, Entry>, Vec<String>)> {
-    let root = Path::new(home).join(".pi").join("agent");
+fn collect_agent(home: &Path) -> Result<(BTreeMap<String, Entry>, Vec<String>)> {
+    let root = home.join(".pi").join("agent");
     let mut entries = BTreeMap::new();
     let mut declared = Vec::new();
     if !root.is_dir() {
@@ -131,7 +132,7 @@ fn collect_agent(home: &str) -> Result<(BTreeMap<String, Entry>, Vec<String>)> {
     Ok((entries, declared))
 }
 
-fn config_entries(cfg: &Config) -> Result<BTreeMap<String, Entry>> {
+fn config_entries(cfg: &Config, source: &Path) -> Result<BTreeMap<String, Entry>> {
     let mut entries = BTreeMap::new();
     entries.insert(
         "guest-env.sh".to_string(),
@@ -155,7 +156,7 @@ fn config_entries(cfg: &Config) -> Result<BTreeMap<String, Entry>> {
         (b"#!/usr/bin/env bash\nset -euo pipefail\n".to_vec(), true),
     );
 
-    let (agent_entries, declared) = collect_agent(&cfg.home)?;
+    let (agent_entries, declared) = collect_agent(source)?;
     let has_agent = !agent_entries.is_empty();
     entries.extend(agent_entries);
     entries.insert(
@@ -236,7 +237,7 @@ fn populate(tmp: &Path, entries: &BTreeMap<String, Entry>) -> Result<()> {
     chmod_dirs(tmp)
 }
 
-fn publish_versioned(root_dir: &str, entries: &BTreeMap<String, Entry>) -> Result<String> {
+pub(crate) fn version(entries: &Entries) -> String {
     let mut hasher = Sha256::new();
     for (rel, (data, executable)) in entries {
         hasher.update(rel.as_bytes());
@@ -246,7 +247,11 @@ fn publish_versioned(root_dir: &str, entries: &BTreeMap<String, Entry>) -> Resul
         hasher.update(b"\n");
     }
     let digest = format!("{:x}", hasher.finalize());
-    let version = format!("v-{}", &digest[..16]);
+    format!("v-{}", &digest[..16])
+}
+
+fn publish_versioned(root_dir: &str, entries: &Entries) -> Result<String> {
+    let version = version(entries);
 
     let root = Path::new(root_dir);
     let current = root.join("current");
@@ -315,12 +320,70 @@ pub(crate) fn check_external_publish(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn portable(cfg: &Config) -> Result<Entries> {
+    if !cfg.external_publish {
+        return config_entries(cfg, Path::new(&cfg.home));
+    }
+    let source = Path::new(&cfg.publish_dir).join("current").canonicalize()?;
+    let mut entries = config_entries(cfg, &source)?;
+    if cfg.tools.is_empty() {
+        let file = source.join("mise.toml");
+        let mut table: toml::Table = toml::from_str(&fs::read_to_string(file)?)
+            .map_err(|_| SbError::msg("无法读取已发布的 mise 工具清单"))?;
+        table.retain(|key, _| key == "tools");
+        let text = toml::to_string(&table).map_err(|_| SbError::msg("无法生成通用工具清单"))?;
+        entries.insert("mise.toml".into(), (text.into_bytes(), false));
+    }
+    Ok(entries)
+}
+
+pub(crate) fn delegated_root(cfg: &Config) -> String {
+    format!("{}/delegate-config", cfg.msb_home)
+}
+
+pub(crate) fn receive(cfg: &Config, expected: &str, entries: &Entries) -> Result<()> {
+    if cfg.external_publish || version(entries) != expected {
+        bail!("远端快照来源或版本不匹配");
+    }
+    for rel in entries.keys() {
+        if rel
+            .split('/')
+            .any(|part| matches!(part, "" | "." | "..") || excluded(part))
+        {
+            bail!("无效的快照相对路径");
+        }
+    }
+    publish_versioned(&delegated_root(cfg), entries)?;
+    Ok(())
+}
+
+pub(crate) fn check_version(cfg: &Config, version: &str) -> Result<()> {
+    let Some(hash) = version.strip_prefix("v-") else {
+        bail!("无效的快照版本");
+    };
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("无效的快照版本");
+    }
+    let dir = Path::new(&delegated_root(cfg)).join(version);
+    if !dir.is_dir() || dir.is_symlink() {
+        bail!("远端缺少指定快照，请重新派发");
+    }
+    Ok(())
+}
+
 pub fn ensure_published(cfg: &Config) -> Result<String> {
+    if let Some(version) = &cfg.snapshot_version {
+        check_version(cfg, version)?;
+        return Ok(cfg.publish_dir.clone());
+    }
     if cfg.external_publish {
         check_external_publish(cfg)?;
         return Ok(cfg.publish_dir.clone());
     }
-    publish_versioned(&cfg.publish_dir, &config_entries(cfg)?)
+    publish_versioned(
+        &cfg.publish_dir,
+        &config_entries(cfg, Path::new(&cfg.home))?,
+    )
 }
 
 pub fn ensure_runtime(cfg: &Config) -> Result<String> {
