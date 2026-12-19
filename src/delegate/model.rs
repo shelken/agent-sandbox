@@ -423,7 +423,11 @@ pub fn extract_pr_title(prompt_text: &str) -> String {
     "Delegated task".to_string()
 }
 
-pub fn dispatch_payload(cfg: &Config, payload: &DispatchPayload) -> Result<TaskMeta> {
+pub(super) fn dispatch_payload(
+    cfg: &Config,
+    payload: &DispatchPayload,
+    runtime: Option<&super::credentials::Runtime>,
+) -> Result<TaskMeta> {
     validate_task_id(&payload.id)?;
     if payload.task.trim().is_empty() {
         bail!("任务描述不能为空");
@@ -485,6 +489,9 @@ pub fn dispatch_payload(cfg: &Config, payload: &DispatchPayload) -> Result<TaskM
         .arg("worker")
         .arg(&meta.id)
         .stdin(Stdio::null());
+    if runtime.is_some() {
+        command.arg("--runtime").stdin(Stdio::piped());
+    }
     let log_out = OpenOptions::new()
         .create(true)
         .append(true)
@@ -500,6 +507,9 @@ pub fn dispatch_payload(cfg: &Config, payload: &DispatchPayload) -> Result<TaskM
             Ok(())
         });
     }
-    command.spawn()?;
+    let mut child = command.spawn()?;
+    if let Some(runtime) = runtime {
+        super::bundle::send(&mut child, runtime)?;
+    }
     Ok(meta)
 }

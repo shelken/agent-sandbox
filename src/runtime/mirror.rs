@@ -87,5 +87,14 @@ fn npm_env_args(path: &str) -> Result<Vec<String>> {
 pub fn exec_env_args(cfg: &Config) -> Result<Vec<String>> {
     let mut args = mise_env_args(&cfg.mise_url_replacements_file)?;
     args.extend(npm_env_args(&cfg.npm_rc_file)?);
+    if let Some(version) = &cfg.snapshot_version {
+        args.extend([
+            "-e".into(),
+            format!(
+                "SB_CONFIG_DIR={}/{version}",
+                crate::config::GUEST_CONFIG_MOUNT
+            ),
+        ]);
+    }
     Ok(args)
 }

@@ -94,6 +94,8 @@ pub struct NodeStatus {
     pub state: NodeState,
     pub platform: Option<String>,
     pub protocol: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) snapshot: Option<super::bundle::SnapshotState>,
     pub missing_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gh_error: Option<String>,
@@ -199,6 +201,7 @@ fn collect_node(cfg: &Config, msb: &Msb, node_name: &str, brief: bool) -> Result
         }
     }
     if brief {
+        status.snapshot = Some(super::bundle::SnapshotState::local(cfg));
         return Ok(status);
     }
 

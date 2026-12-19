@@ -259,7 +259,15 @@ pub fn ensure_running(cfg: &Config, msb: &Msb) -> Result<()> {
 fn ensure_locked(cfg: &Config, msb: &Msb) -> Result<()> {
     prepare(cfg)?;
     let want = desired(cfg)?;
-    let fingerprint = want.fingerprint();
+    let fingerprint = match msb.runtime_secrets {
+        Some(secrets) => sha256_hex(&serde_json::to_vec(&(
+            want.fingerprint(),
+            &cfg.ceiling.default_grants,
+            &cfg.ceiling.default_allow,
+            secrets,
+        ))?),
+        None => want.fingerprint(),
+    };
 
     if !msb
         .capture(["volume", "inspect", want.volume.as_str()])?

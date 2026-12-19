@@ -13,6 +13,8 @@ use crate::runtime::msb::Msb;
 use crate::runtime::tools;
 use crate::util::{exit_code, find_in_path, utc_now_iso};
 
+use super::bundle;
+use super::credentials::Runtime;
 use super::model::{
     DelegateMode, TaskMeta, TaskStatus, extract_pr_title, lock_path, read_json,
     read_text_if_exists, repo_cache_path, task_dir_path, write_json_atomic,
@@ -31,6 +33,7 @@ struct Worker<'a> {
     log_path: PathBuf,
     meta: TaskMeta,
     finished: bool,
+    runtime: Option<Runtime>,
 }
 
 struct Delivery<'a> {
@@ -110,10 +113,18 @@ impl<'a> Worker<'a> {
         let program = program.as_ref();
         let mut command = Command::new(program);
         command.args(&args);
+        if let Some(runtime) = &self.runtime {
+            runtime.authenticate(&mut command);
+        }
         if let Some(directory) = cwd {
             command.current_dir(directory);
         }
-        let output = command.output()?;
+        let mut output = command.output()?;
+        if let Some(runtime) = &self.runtime {
+            for bytes in [&mut output.stdout, &mut output.stderr] {
+                *bytes = runtime.redact(&String::from_utf8_lossy(bytes)).into_bytes();
+            }
+        }
         let joined = std::iter::once(program.to_string_lossy())
             .chain(args.iter().map(|arg| arg.to_string_lossy()))
             .collect::<Vec<_>>()
@@ -248,23 +259,43 @@ impl<'a> Worker<'a> {
 
     fn run_agent(&mut self, work_dir: &Path, prompt_text: &str, output_path: &Path) -> Result<i32> {
         let exe = std::env::current_exe()?;
-        let output_file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(output_path)?;
-        let error_file = OpenOptions::new()
+        let started = Instant::now();
+        let mut command = Command::new(exe);
+        command.arg("run").current_dir(work_dir);
+        if self.runtime.is_some() {
+            command.arg("--runtime-stdin");
+        }
+        command.args([self.meta.agent.as_str(), "-p", prompt_text]);
+        let log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.log_path)?;
-        let started = Instant::now();
-        let status = Command::new(exe)
-            .args(["run", self.meta.agent.as_str(), "-p", prompt_text])
-            .current_dir(work_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(output_file))
-            .stderr(Stdio::from(error_file))
-            .status()?;
+        let output = fs::File::create(output_path)?;
+        let status = if let Some(runtime) = &self.runtime {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            bundle::send(&mut child, &runtime.run)?;
+            let stdout = child.stdout.take().expect("piped stdout");
+            let stderr = child.stderr.take().expect("piped stderr");
+            let copied = std::thread::scope(|scope| {
+                let errors = scope.spawn(move || runtime.copy_redacted(stderr, log));
+                let result = runtime.copy_redacted(stdout, output);
+                errors.join().map_err(|_| SbError::msg("日志传输中断"))??;
+                result.map_err(SbError::from)
+            });
+            let status = child.wait()?;
+            copied?;
+            status
+        } else {
+            command
+                .stdin(Stdio::null())
+                .stdout(output)
+                .stderr(log)
+                .status()?
+        };
         let rc = exit_code(&status);
         self.meta.agent_rc = Some(rc);
         self.meta.timings.agent_s = Some(round3(started.elapsed().as_secs_f64()));
@@ -441,7 +472,12 @@ impl<'a> Worker<'a> {
     }
 }
 
-pub fn run_worker(cfg: &Config, msb: &Msb, task_id: &str) -> Result<i32> {
+pub(super) fn run_worker(
+    cfg: &Config,
+    msb: &Msb,
+    task_id: &str,
+    runtime: Option<Runtime>,
+) -> Result<i32> {
     let tdir = task_dir_path(cfg, task_id)?;
     let meta_path = tdir.join("meta.json");
     if !meta_path.is_file() {
@@ -457,6 +493,7 @@ pub fn run_worker(cfg: &Config, msb: &Msb, task_id: &str) -> Result<i32> {
         meta_path,
         meta,
         finished: false,
+        runtime,
     };
     worker.run()
 }

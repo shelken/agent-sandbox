@@ -1,4 +1,6 @@
 mod bootstrap;
+pub(crate) mod bundle;
+mod credentials;
 mod install;
 pub(crate) use bootstrap::up;
 pub mod model;
@@ -167,6 +169,8 @@ pub enum InternalDelegateCommand {
     Dispatch,
     Worker {
         task_id: String,
+        #[arg(long)]
+        runtime: bool,
     },
     Ls,
     Log {
@@ -361,11 +365,21 @@ fn cmd_run(cfg: &Config, tracer: &Tracer, args: RunArgs) -> Result<i32> {
         task: task_text,
     };
     if is_local_node(&node) {
-        dispatch_payload(cfg, &payload)?;
+        dispatch_payload(cfg, &payload, None)?;
     } else {
-        bootstrap::prepare(&node, probe::Purpose::Dispatch(mode), tracer)?;
-        let input = serde_json::to_string(&payload)?;
-        let output = run_remote_sb(&node, ["_delegate", "dispatch"], Some(&input), &[])?;
+        if !cfg.delegate_nodes.contains(&node) {
+            bail!("远端派发将传递运行时凭据，请先在 delegate.nodes 中登记节点 {node}");
+        }
+        let status = bootstrap::prepare(&node, probe::Purpose::Dispatch(mode), tracer)?;
+        let Some(state) = status.snapshot else {
+            bail!("节点 {node} 不支持运行时下发，请升级远端 sb");
+        };
+        let input = tracer.span("delegate.bundle", &node, || {
+            bundle::Dispatch::encode(cfg, payload, state, tracer)
+        })?;
+        let output = tracer.span("delegate.dispatch", &node, || {
+            run_remote_sb(&node, ["_delegate", "dispatch"], Some(&input), &["-T"])
+        })?;
         if !output.status.success() {
             bail!("向节点 {node} 派发任务失败: {}", output_detail(&output));
         }
@@ -519,20 +533,14 @@ pub fn cmd_delegate(cfg: &Config, tracer: &Tracer, command: DelegateCommand) -> 
 pub fn cmd_internal(cfg: &Config, msb: &Msb, command: InternalDelegateCommand) -> Result<i32> {
     match command {
         InternalDelegateCommand::Dispatch => {
-            let mut input = String::new();
-            std::io::stdin().read_to_string(&mut input)?;
-            let payload: DispatchPayload = match serde_json::from_str(&input) {
-                Ok(payload) => payload,
-                Err(error) => bail!("dispatch 参数不是合法 JSON: {error}"),
-            };
-            println!(
-                "{}",
-                serde_json::to_string(&dispatch_payload(cfg, &payload)?)?
-            );
+            let delivery: bundle::Dispatch = bundle::read_stdin()?;
+            let meta = delivery.accept(cfg)?;
+            println!("{}", serde_json::to_string(&meta)?);
             Ok(0)
         }
-        InternalDelegateCommand::Worker { task_id } => {
-            worker::run_worker(cfg, msb, validate_task_id(&task_id)?)
+        InternalDelegateCommand::Worker { task_id, runtime } => {
+            let bundle = runtime.then(bundle::read_stdin).transpose()?;
+            worker::run_worker(cfg, msb, validate_task_id(&task_id)?, bundle)
         }
         InternalDelegateCommand::Ls => {
             println!("{}", serde_json::to_string(&list_local_tasks(cfg)?)?);
