@@ -43,6 +43,8 @@ sudo chroot "$root" /usr/bin/env -i "$(jq -r '.config.Env[] | select(startswith(
   test -r "$LD_PATH"
   test -x "$LD_PATH"
   test -s /etc/ssl/certs/ca-certificates.crt
+  test "$(id -un 1000)" = sandbox
+  test "$(id -gn 1000)" = sandbox
   for tool in bash git bwrap ip iptables flock jq awk grep sed find curl xz unzip ssh mise; do
     command -v "$tool"
   done
