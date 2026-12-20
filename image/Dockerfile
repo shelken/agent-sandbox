@@ -21,6 +21,11 @@ RUN set -eux; \
       openssh-client; \
     rm -rf /var/lib/apt/lists/*
 
+# bwrap --unshare-user --uid 1000 --gid 1000 依赖 /etc/passwd 中存在 UID/GID 1000，避免 shell 提示符显示 I have no name!
+RUN set -eux; \
+    groupadd -g 1000 sandbox; \
+    useradd -u 1000 -g 1000 -M -d /root -s /bin/bash sandbox
+
 ARG TARGETARCH
 ARG MISE_ARM64_VERSION=v2026.12.10
 ARG MISE_ARM64_SHA256=082f139671d9595461e7c26f2847b076c55b58823d539265da9aaa85a4e962ad
