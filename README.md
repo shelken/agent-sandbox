@@ -76,6 +76,8 @@ worktree_root: ~/workspace/trees
 
 `shared_paths` 由宿主授权。即使项目没有 `.sandbox.yaml`，也能直接使用这些路径，无需 `sb trust`。项目配置仍需单独批准。`:ro` 表示只读，也可以写成 `{ path: ~/workspace/docs, readonly: true }`。同一真实路径只挂载一次，任一声明只读就按只读挂载
 
+当前项目根目录和 Git 公共目录必须可写。把这些目录或其父目录设为只读时，`sb plan` 会指出冲突并停止。项目内的普通子目录仍可设为只读
+
 进入 Git 项目时，`sb` 自动以读写方式挂载主工作区和所有现存的关联工作区。即使未设置 `worktree_root`，这些工作区也会互相可见。设置后，`sb plan` 和启动上下文都会在宿主上创建对应的仓库目录。同名仓库共用该目录
 
 以主仓库 `example` 为例，把 `sb plan` 列出的 `trees/example` 绝对路径填入 `<目录>`。在沙箱中运行 `git worktree add -b topic <目录>/topic`，宿主和当前上下文可立即访问新工作区，后续上下文会自动发现它

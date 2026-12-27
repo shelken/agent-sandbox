@@ -183,10 +183,16 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
             ceiling.worktree_root.as_deref(),
         )?;
     }
-    let paths = grants
-        .into_iter()
-        .map(|(path, readonly)| PathGrant { path, readonly })
-        .collect();
+    let mut paths = Vec::with_capacity(grants.len());
+    for (path, readonly) in grants {
+        if readonly && under(&path, &project_root) {
+            bail!("只读路径 {path} 与必须可写的 project_root {project_root} 冲突");
+        }
+        if readonly && !git_common_dir.is_empty() && under(&path, &git_common_dir) {
+            bail!("只读路径 {path} 与必须可写的 git_common_dir {git_common_dir} 冲突");
+        }
+        paths.push(PathGrant { path, readonly });
+    }
     Ok(Plan {
         project_root,
         git_common_dir,

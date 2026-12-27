@@ -366,7 +366,7 @@ fn shared_paths_apply_without_trust_and_merge_by_real_path() {
     std::os::unix::fs::symlink(&data, project.join("alias")).unwrap();
     write_config(
         &xdg,
-        "shared_paths:\n  - ~/workspace/data\n  - ${HOME}/workspace/docs:ro\n  - { path: ~/workspace/project, readonly: true }\nworktree_root: ~/workspace/trees\n",
+        "shared_paths:\n  - ~/workspace/data\n  - ${HOME}/workspace/docs:ro\n  - { path: ~/workspace/project, readonly: false }\nworktree_root: ~/workspace/trees\n",
     );
     let cfg = Config::load_from_env(&base_env(home, &xdg)).unwrap();
     let resolve = || {
@@ -387,7 +387,7 @@ fn shared_paths_apply_without_trust_and_merge_by_real_path() {
         json!([
             {"path":data,"readonly":false},
             {"path":docs,"readonly":true},
-            {"path":real_path(&project),"readonly":true}
+            {"path":real_path(&project),"readonly":false}
         ])
     );
     let text = approval::render(&cfg, &plan).unwrap();
@@ -409,7 +409,51 @@ fn shared_paths_apply_without_trust_and_merge_by_real_path() {
     );
     let merged = resolve();
     assert_eq!(merged.paths.len(), 3);
-    assert!(merged.paths.iter().all(|p| p.readonly));
+    assert!(merged.paths[..2].iter().all(|p| p.readonly));
+    assert!(!merged.paths[2].readonly);
+}
+
+#[test]
+fn readonly_grants_must_keep_the_project_writable() {
+    let tmp = TempDir::new("readonly");
+    let home = tmp.path();
+    let xdg = home.join("xdg");
+    let workspace = home.join("workspace");
+    let project = workspace.join("project");
+    let docs = project.join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    let resolve = |yaml: &str| {
+        write_config(&xdg, yaml);
+        let cfg = Config::load_from_env(&base_env(home, &xdg)).unwrap();
+        policy::resolve_plan(
+            project.to_str().unwrap(),
+            &cfg.ceiling,
+            &cfg.home,
+            &cfg.config_source,
+        )
+    };
+    let err = err_text(resolve("shared_paths: [~/workspace:ro]\n"));
+    assert!(
+        err.contains("只读")
+            && err.contains("project_root")
+            && err.contains(&real_path(&workspace))
+            && err.contains(&real_path(&project)),
+        "{err}"
+    );
+    let yaml = "shared_paths: [~/workspace, { path: ~/workspace/project/docs, readonly: true }]\n";
+    assert_eq!(
+        json!(resolve(yaml).unwrap().paths),
+        json!([
+            {"path":real_path(&workspace),"readonly":false},
+            {"path":real_path(&docs),"readonly":true}
+        ])
+    );
+    write(&project.join(".sandbox.yaml"), "paths: ['.:ro']\n");
+    let err = err_text(resolve(yaml));
+    assert!(
+        err.contains("只读") && err.contains("project_root"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -496,15 +540,22 @@ fn git_worktrees_share_the_main_repo_parent_and_respect_mount_roots() {
             ])
         );
     }
+    let err = err_text(resolve(&linked, "shared_paths: [~/workspace/example:ro]\n"));
+    assert!(
+        err.contains("只读")
+            && err.contains("git_common_dir")
+            && err.contains(&real_path(&repo.join(".git"))),
+        "{err}"
+    );
     let next = parent.join("next");
     add(&next);
     fs::remove_dir_all(&linked).unwrap();
-    let plan = resolve(&repo, "shared_paths: [~/workspace/example:ro]\n").unwrap();
+    let plan = resolve(&repo, "shared_paths: [~/workspace/trees/example/next:ro]\n").unwrap();
     assert_eq!(
         json!(plan.paths),
         json!([
-            {"path":real_path(&repo),"readonly":true},
-            {"path":real_path(&next),"readonly":false}
+            {"path":real_path(&repo),"readonly":false},
+            {"path":real_path(&next),"readonly":true}
         ])
     );
     std::os::unix::fs::symlink(home, workspace.join("escape")).unwrap();
