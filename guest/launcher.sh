@@ -82,9 +82,11 @@ for entry in "${PLAN_IMPORT_STAGES[@]}"; do
   BWRAP_ARGS+=(--bind "$IMPORTS_DIR/$stage" "$dir")
 done
 
-BWRAP_ARGS+=(--bind "$PLAN_PROJECT_ROOT" "$PLAN_PROJECT_ROOT")
+if ! plan_mounts "$PLAN_PROJECT_ROOT"; then
+  BWRAP_ARGS+=(--bind "$PLAN_PROJECT_ROOT" "$PLAN_PROJECT_ROOT")
+fi
 
-if [[ -n "$PLAN_GIT_COMMON_DIR" && "$PLAN_GIT_COMMON_DIR" != "$PLAN_PROJECT_ROOT" && "$PLAN_GIT_COMMON_DIR" != "$PLAN_PROJECT_ROOT"/* ]]; then
+if [[ -n "$PLAN_GIT_COMMON_DIR" && "$PLAN_GIT_COMMON_DIR" != "$PLAN_PROJECT_ROOT" && "$PLAN_GIT_COMMON_DIR" != "$PLAN_PROJECT_ROOT"/* ]] && ! plan_mounts "$PLAN_GIT_COMMON_DIR"; then
   [[ -e "$PLAN_GIT_COMMON_DIR" ]] && BWRAP_ARGS+=(--bind "$PLAN_GIT_COMMON_DIR" "$PLAN_GIT_COMMON_DIR")
 fi
 
