@@ -74,6 +74,33 @@ where
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum RawPath {
+    Simple(String),
+    Detailed(DetailedPath),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetailedPath {
+    path: String,
+    #[serde(default)]
+    readonly: bool,
+}
+
+impl RawPath {
+    pub fn parts(&self) -> (&str, bool) {
+        match self {
+            Self::Simple(text) => match text.strip_suffix(":ro") {
+                Some(path) => (path, true),
+                None => (text, false),
+            },
+            Self::Detailed(detail) => (&detail.path, detail.readonly),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct RawCeiling {
     #[serde(default = "default_image")]
     pub image: String,
@@ -85,6 +112,9 @@ pub struct RawCeiling {
     pub volume: RawVolume,
     #[serde(default, deserialize_with = "deserialize_null_as_empty")]
     pub mount_roots: Option<Vec<String>>,
+    #[serde(default)]
+    pub shared_paths: Vec<RawPath>,
+    pub worktree_root: Option<String>,
     #[serde(default = "default_network")]
     pub network: RawNetwork,
     pub secrets: Option<BTreeMap<String, RawSecret>>,
@@ -101,6 +131,8 @@ impl Default for RawCeiling {
             memory: default_memory(),
             volume: default_volume(),
             mount_roots: None,
+            shared_paths: Vec::new(),
+            worktree_root: None,
             network: default_network(),
             secrets: None,
             idle_timeout: None,
@@ -128,6 +160,8 @@ pub struct Ceiling {
     pub volume_name: String,
     pub volume_size: String,
     pub mount_roots: Vec<String>,
+    pub shared_paths: Vec<RawPath>,
+    pub worktree_root: Option<String>,
     pub network: Map<String, Value>,
     pub default_grants: Vec<String>,
     pub default_allow: Vec<String>,
@@ -225,6 +259,8 @@ impl Ceiling {
             volume_name: volume.name,
             volume_size: volume.size,
             mount_roots,
+            shared_paths: raw.shared_paths,
+            worktree_root: raw.worktree_root.map(|root| expand_path(&root, home)),
             network,
             default_grants,
             default_allow,

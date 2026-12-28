@@ -50,6 +50,8 @@
    | --- | --- | --- |
    | `cpus` / `memory` | `4` / `"8G"` | 主 VM 规格上限 |
    | `mount_roots` | `["~/workspace"]` | 允许挂载进沙箱的项目根目录列表 |
+   | `shared_paths` | `[]` | 所有执行上下文都能访问的宿主路径，默认读写 |
+   | `worktree_root` | 未设置 | 为 Git 项目创建并挂载 `<worktree_root>/<主仓库名>` |
    | `msb_home` | `~/Data/sandboxes/msb` | `msb` 状态、审批与运行时目录 |
    | `mise.host_dir` | `~/Data/sandboxes/mise/<arch>-linux` | 宿主机共享 Linux `mise` 工具缓存层 |
    | `delegate.default_node` | `"local"` | `sb delegate` 默认执行节点 |
@@ -60,6 +62,29 @@
    sb up
    sb run git status
    ```
+
+## 共享路径与 Git worktree
+
+在宿主配置中加入以下字段。示例假设 `~/workspace/data` 和 `~/workspace/docs` 已存在
+
+```yaml
+shared_paths:
+  - ~/workspace/data
+  - ${HOME}/workspace/docs:ro
+worktree_root: ~/workspace/trees
+```
+
+`shared_paths` 由宿主授权。即使项目没有 `.sandbox.yaml`，也能直接使用这些路径，无需 `sb trust`。项目配置仍需单独批准。`:ro` 表示只读，也可以写成 `{ path: ~/workspace/docs, readonly: true }`。同一真实路径只挂载一次，任一声明只读就按只读挂载
+
+当前项目根目录和 Git 公共目录必须可写。把这些目录或其父目录设为只读时，`sb plan` 会指出冲突并停止。项目内的普通子目录仍可设为只读
+
+`sb plan` 只列出实际需要挂载的路径。子目录与最近的已挂载父目录权限相同时，清单省略该子目录。权限不同的子目录会单独列出
+
+进入 Git 项目时，`sb` 自动以读写方式挂载主工作区和所有现存的关联工作区。即使未设置 `worktree_root`，这些工作区也会互相可见。设置后，`sb plan` 和启动上下文都会在宿主上创建对应的仓库目录。同名仓库共用该目录
+
+以主仓库 `example` 为例，把 `sb plan` 列出的 `trees/example` 绝对路径填入 `<目录>`。在沙箱中运行 `git worktree add -b topic <目录>/topic`，宿主和当前上下文可立即访问新工作区，后续上下文会自动发现它
+
+两个配置项都支持 `~`、`~/` 和 `${HOME}`，展开后须为绝对路径。工作区和共享路径的真实位置必须在 `mount_roots` 内，越界时 `sb` 会报错。用 `sb plan` 或 `sb plan --json` 查看挂载清单。保持 `mount_roots` 不变时，调整这两项无需重建主 VM，改动只对新上下文生效
 
 ## 接入远端节点
 

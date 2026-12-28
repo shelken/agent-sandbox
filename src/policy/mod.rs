@@ -1,13 +1,14 @@
 pub mod approval;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
 use crate::bail;
-use crate::config::ceiling::{Ceiling, expand_path, under, valid_ip_or_port};
+use crate::config::ceiling::{Ceiling, RawPath, expand_path, under, valid_ip_or_port};
 use crate::config::yaml::load_as;
 use crate::error::{Result, SbError};
 use crate::util::real_path;
@@ -35,21 +36,6 @@ struct SandboxYaml {
 struct RawImport {
     src: String,
     target: String,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawPath {
-    Simple(String),
-    Detailed(DetailedPath),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DetailedPath {
-    path: String,
-    #[serde(default)]
-    readonly: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,7 +147,31 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
         SandboxYaml::default()
     };
     let imports = resolve_imports(project.imports, &project_root, home)?;
-    let paths = resolve_paths(project.paths, &project_root, home, &allowed_roots)?;
+    let mut grants = BTreeMap::new();
+    for item in project.paths {
+        let (raw, readonly) = item.parts();
+        let path = resolve_rel_path(raw, &project_root, home);
+        add_path(
+            &mut grants,
+            &allowed_roots,
+            &path,
+            readonly,
+            ".sandbox.yaml",
+            false,
+        )?;
+    }
+    for item in &ceiling.shared_paths {
+        let (raw, readonly) = item.parts();
+        let path = expand_path(raw, home);
+        add_path(
+            &mut grants,
+            &allowed_roots,
+            &path,
+            readonly,
+            "shared_paths",
+            false,
+        )?;
+    }
     let mut network = project.network;
     for target in &network {
         if !valid_ip_or_port(target) {
@@ -172,6 +182,44 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
         network.extend(ceiling.default_grants.iter().cloned());
         network.sort();
         network.dedup();
+    }
+    if !git_common_dir.is_empty() {
+        add_worktrees(
+            &mut grants,
+            &allowed_roots,
+            &project_root,
+            ceiling.worktree_root.as_deref(),
+        )?;
+    }
+    check_mount(&allowed_roots, &project_root, "project_root")?;
+    grants.entry(project_root.clone()).or_default();
+    if !git_common_dir.is_empty()
+        && !under(&project_root, &git_common_dir)
+        && Path::new(&git_common_dir).try_exists()?
+    {
+        check_mount(&allowed_roots, &git_common_dir, "git_common_dir")?;
+        grants.entry(git_common_dir.clone()).or_default();
+    }
+    for (path, &readonly) in &grants {
+        if readonly && under(path, &project_root) {
+            bail!("只读路径 {path} 与必须可写的 project_root {project_root} 冲突");
+        }
+        if readonly && !git_common_dir.is_empty() && under(path, &git_common_dir) {
+            bail!("只读路径 {path} 与必须可写的 git_common_dir {git_common_dir} 冲突");
+        }
+    }
+    let mut paths: Vec<PathGrant> = Vec::with_capacity(grants.len());
+    for (path, readonly) in grants {
+        let inherited = Path::new(&path).ancestors().skip(1).find_map(|parent| {
+            let parent = parent.to_str()?;
+            let index = paths
+                .binary_search_by(|grant| grant.path.as_str().cmp(parent))
+                .ok()?;
+            Some(paths[index].readonly)
+        });
+        if inherited != Some(readonly) {
+            paths.push(PathGrant { path, readonly });
+        }
     }
     Ok(Plan {
         project_root,
@@ -251,33 +299,91 @@ fn resolve_imports(items: Vec<RawImport>, project_root: &str, home: &str) -> Res
     Ok(imports)
 }
 
-fn resolve_paths(
-    items: Vec<RawPath>,
-    project_root: &str,
-    home: &str,
-    allowed_roots: &[String],
-) -> Result<Vec<PathGrant>> {
-    let mut grants = Vec::with_capacity(items.len());
-    for item in items {
-        let (raw_path, readonly) = match item {
-            RawPath::Simple(text) => match text.strip_suffix(":ro") {
-                Some(path) => (path.to_string(), true),
-                None => (text, false),
-            },
-            RawPath::Detailed(detail) => (detail.path, detail.readonly),
-        };
-        let path = resolve_rel_path(&raw_path, project_root, home);
-        if !Path::new(&path).exists() {
-            bail!(".sandbox.yaml 中声明的额外路径不存在: {path}");
-        }
-        let real = real_path(Path::new(&path));
-        if !under_any(allowed_roots, &real) {
-            bail!(".sandbox.yaml 中额外路径 {real} 超出能力上限 (未落在 mount_roots 内)");
-        }
-        grants.push(PathGrant {
-            path: real,
-            readonly,
-        });
+fn check_mount(roots: &[String], path: &str, source: &str) -> Result<()> {
+    if path.contains(['\n', '\t']) {
+        bail!("{source} 路径不能包含换行符或制表符: {path:?}");
     }
-    Ok(grants)
+    if !under_any(roots, path) {
+        bail!("{source} 中额外路径 {path} 超出能力上限 (未落在 mount_roots 内)");
+    }
+    Ok(())
+}
+
+fn add_path(
+    grants: &mut BTreeMap<String, bool>,
+    roots: &[String],
+    path: &str,
+    readonly: bool,
+    source: &str,
+    allow_missing: bool,
+) -> Result<()> {
+    if !Path::new(path).is_absolute() {
+        bail!("{source} 需要绝对路径: {path}");
+    }
+    let real = match fs::canonicalize(path) {
+        Ok(real) => real,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if allow_missing {
+                return Ok(());
+            }
+            bail!("{source} 中声明的额外路径不存在: {path}");
+        }
+        Err(err) => bail!("{source} 无法解析路径 {path}: {err}"),
+    };
+    let real = real
+        .into_os_string()
+        .into_string()
+        .map_err(|_| SbError::msg(format!("{source} 路径不是 UTF-8: {path}")))?;
+    check_mount(roots, &real, source)?;
+    *grants.entry(real).or_default() |= readonly;
+    Ok(())
+}
+
+fn add_worktrees(
+    grants: &mut BTreeMap<String, bool>,
+    roots: &[String],
+    project: &str,
+    worktree_root: Option<&str>,
+) -> Result<()> {
+    let output = Command::new("git")
+        .args(["-C", project, "worktree", "list", "--porcelain", "-z"])
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "git worktree list 失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let list = std::str::from_utf8(&output.stdout)
+        .map_err(|_| SbError::msg("git worktree 路径不是 UTF-8"))?;
+    let mut main = None;
+    for record in list.split("\0\0") {
+        let mut fields = record.split('\0');
+        let Some(path) = fields.next().and_then(|s| s.strip_prefix("worktree ")) else {
+            continue;
+        };
+        main.get_or_insert(path);
+        if !fields.any(|field| field == "bare") {
+            add_path(grants, roots, path, false, "git worktree", true)?;
+        }
+    }
+    if let Some(root) = worktree_root {
+        let root = Path::new(root);
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            bail!("worktree_root 必须是不含 .. 的绝对路径: {}", root.display());
+        }
+        let name = main
+            .and_then(|path| Path::new(path).file_name())
+            .ok_or_else(|| SbError::msg("无法从 git worktree list 获取仓库名"))?;
+        let dir = real_path(&root.join(name));
+        check_mount(roots, &dir, "worktree_root")?;
+        fs::create_dir_all(&dir)
+            .map_err(|err| SbError::msg(format!("worktree_root 无法创建 {dir}: {err}")))?;
+        add_path(grants, roots, &dir, false, "worktree_root", false)?;
+    }
+    Ok(())
 }
