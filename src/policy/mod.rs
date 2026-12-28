@@ -157,12 +157,20 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
             &path,
             readonly,
             ".sandbox.yaml",
+            false,
         )?;
     }
     for item in &ceiling.shared_paths {
         let (raw, readonly) = item.parts();
         let path = expand_path(raw, home);
-        add_path(&mut grants, &allowed_roots, &path, readonly, "shared_paths")?;
+        add_path(
+            &mut grants,
+            &allowed_roots,
+            &path,
+            readonly,
+            "shared_paths",
+            false,
+        )?;
     }
     let mut network = project.network;
     for target in &network {
@@ -183,15 +191,35 @@ pub fn resolve_plan(cwd: &str, ceiling: &Ceiling, home: &str, config_source: &st
             ceiling.worktree_root.as_deref(),
         )?;
     }
-    let mut paths = Vec::with_capacity(grants.len());
-    for (path, readonly) in grants {
-        if readonly && under(&path, &project_root) {
+    check_mount(&allowed_roots, &project_root, "project_root")?;
+    grants.entry(project_root.clone()).or_default();
+    if !git_common_dir.is_empty()
+        && !under(&project_root, &git_common_dir)
+        && Path::new(&git_common_dir).try_exists()?
+    {
+        check_mount(&allowed_roots, &git_common_dir, "git_common_dir")?;
+        grants.entry(git_common_dir.clone()).or_default();
+    }
+    for (path, &readonly) in &grants {
+        if readonly && under(path, &project_root) {
             bail!("只读路径 {path} 与必须可写的 project_root {project_root} 冲突");
         }
-        if readonly && !git_common_dir.is_empty() && under(&path, &git_common_dir) {
+        if readonly && !git_common_dir.is_empty() && under(path, &git_common_dir) {
             bail!("只读路径 {path} 与必须可写的 git_common_dir {git_common_dir} 冲突");
         }
-        paths.push(PathGrant { path, readonly });
+    }
+    let mut paths: Vec<PathGrant> = Vec::with_capacity(grants.len());
+    for (path, readonly) in grants {
+        let inherited = Path::new(&path).ancestors().skip(1).find_map(|parent| {
+            let parent = parent.to_str()?;
+            let index = paths
+                .binary_search_by(|grant| grant.path.as_str().cmp(parent))
+                .ok()?;
+            Some(paths[index].readonly)
+        });
+        if inherited != Some(readonly) {
+            paths.push(PathGrant { path, readonly });
+        }
     }
     Ok(Plan {
         project_root,
@@ -287,6 +315,7 @@ fn add_path(
     path: &str,
     readonly: bool,
     source: &str,
+    allow_missing: bool,
 ) -> Result<()> {
     if !Path::new(path).is_absolute() {
         bail!("{source} 需要绝对路径: {path}");
@@ -294,7 +323,7 @@ fn add_path(
     let real = match fs::canonicalize(path) {
         Ok(real) => real,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if source == "git worktree" {
+            if allow_missing {
                 return Ok(());
             }
             bail!("{source} 中声明的额外路径不存在: {path}");
@@ -335,7 +364,7 @@ fn add_worktrees(
         };
         main.get_or_insert(path);
         if !fields.any(|field| field == "bare") {
-            add_path(grants, roots, path, false, "git worktree")?;
+            add_path(grants, roots, path, false, "git worktree", true)?;
         }
     }
     if let Some(root) = worktree_root {
@@ -354,7 +383,7 @@ fn add_worktrees(
         check_mount(roots, &dir, "worktree_root")?;
         fs::create_dir_all(&dir)
             .map_err(|err| SbError::msg(format!("worktree_root 无法创建 {dir}: {err}")))?;
-        add_path(grants, roots, &dir, false, "worktree_root")?;
+        add_path(grants, roots, &dir, false, "worktree_root", false)?;
     }
     Ok(())
 }

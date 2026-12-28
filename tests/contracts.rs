@@ -30,9 +30,6 @@ const SB_BIN: &str = env!("CARGO_BIN_EXE_sb");
 const GUEST_DUMP: &str = r#"set -euo pipefail
 source "$1"
 parse_plan "$2"
-plan_mounts "$PLAN_PROJECT_ROOT"
-if [[ -n "$PLAN_GIT_COMMON_DIR" ]]; then plan_mounts "$PLAN_GIT_COMMON_DIR"; fi
-if plan_mounts "$PLAN_PROJECT_ROOT-other"; then exit 1; fi
 printf 'ROOT=%s\n' "$PLAN_PROJECT_ROOT"
 printf 'GCD=%s\n' "$PLAN_GIT_COMMON_DIR"
 for x in "${PLAN_DEFAULT_ALLOW[@]}"; do printf 'ALLOW=%s\n' "$x"; done
@@ -297,20 +294,12 @@ fn plan_contract_with_real_guest_plan_sh_and_isolation_boundaries() {
     );
     assert_eq!(plan.imports[0].src, real_path(&project.join("a.txt")));
     let data = real_path(&project.join("data"));
-    let rw = real_path(&project.join("rw"));
     let paths: Vec<(&str, bool)> = plan
         .paths
         .iter()
         .map(|g| (g.path.as_str(), g.readonly))
         .collect();
-    assert_eq!(
-        paths,
-        vec![
-            (root.as_str(), false),
-            (data.as_str(), true),
-            (rw.as_str(), false)
-        ]
-    );
+    assert_eq!(paths, vec![(root.as_str(), false), (data.as_str(), true)]);
     assert_eq!(
         plan.network,
         vec!["10.0.0.5:443", "10.0.0.9", "192.168.1.5:8080"]
@@ -329,7 +318,7 @@ fn plan_contract_with_real_guest_plan_sh_and_isolation_boundaries() {
             String::from_utf8_lossy(&out.stderr)
         );
         let expected = format!(
-            "ROOT={root}\nGCD={}\nALLOW=host:tcp:8317\nNET=10.0.0.5:443\nNET=10.0.0.9\nNET=192.168.1.5:8080\nIMP=0\t~/.alpha\nIMP=1\t~/.config/app\nIMP=2\t~/.zeta\nPATH={root}\tfalse\nPATH={data}\ttrue\nPATH={rw}\tfalse\n",
+            "ROOT={root}\nGCD={}\nALLOW=host:tcp:8317\nNET=10.0.0.5:443\nNET=10.0.0.9\nNET=192.168.1.5:8080\nIMP=0\t~/.alpha\nIMP=1\t~/.config/app\nIMP=2\t~/.zeta\nPATH={root}\tfalse\nPATH={data}\ttrue\n",
             plan.git_common_dir
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
@@ -432,6 +421,14 @@ fn readonly_grants_must_keep_the_project_writable() {
             &cfg.config_source,
         )
     };
+    assert_eq!(
+        json!(resolve("{}").unwrap().paths),
+        json!([{"path":real_path(&project),"readonly":false}])
+    );
+    assert_eq!(
+        json!(resolve("shared_paths: [~/workspace]\n").unwrap().paths),
+        json!([{"path":real_path(&workspace),"readonly":false}])
+    );
     let err = err_text(resolve("shared_paths: [~/workspace:ro]\n"));
     assert!(
         err.contains("只读")
@@ -453,6 +450,40 @@ fn readonly_grants_must_keep_the_project_writable() {
     assert!(
         err.contains("只读") && err.contains("project_root"),
         "{err}"
+    );
+}
+
+#[test]
+fn nested_mounts_inherit_the_nearest_retained_ancestor_mode() {
+    let tmp = TempDir::new("nested-mounts");
+    let home = tmp.path();
+    let xdg = home.join("xdg");
+    let project = home.join("workspace/project");
+    let docs = project.join("docs");
+    let cache = docs.join("sub/cache");
+    let sibling = project.join("docs-other");
+    fs::create_dir_all(cache.join("rw")).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    write(
+        &project.join(".sandbox.yaml"),
+        "paths: [docs:ro, docs-other:ro, docs/sub:ro, docs/sub/cache, docs/sub/cache/rw]\n",
+    );
+    let cfg = Config::load_from_env(&base_env(home, &xdg)).unwrap();
+    let plan = policy::resolve_plan(
+        project.to_str().unwrap(),
+        &cfg.ceiling,
+        &cfg.home,
+        &cfg.config_source,
+    )
+    .unwrap();
+    assert_eq!(
+        json!(plan.paths),
+        json!([
+            {"path":real_path(&project),"readonly":false},
+            {"path":real_path(&docs),"readonly":true},
+            {"path":real_path(&sibling),"readonly":true},
+            {"path":real_path(&cache),"readonly":false}
+        ])
     );
 }
 
@@ -547,8 +578,33 @@ fn git_worktrees_share_the_main_repo_parent_and_respect_mount_roots() {
             && err.contains(&real_path(&repo.join(".git"))),
         "{err}"
     );
+    let bare = workspace.join("bare.git");
+    let checkout = workspace.join("checkout");
+    git(&repo, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+    git(
+        &bare,
+        &["worktree", "add", "--detach", checkout.to_str().unwrap()],
+    );
+    let plan = resolve(&checkout, "{}").unwrap();
+    assert_eq!(plan.git_common_dir, real_path(&bare));
+    assert_eq!(
+        json!(plan.paths),
+        json!([
+            {"path":real_path(&bare),"readonly":false},
+            {"path":real_path(&checkout),"readonly":false}
+        ])
+    );
     let next = parent.join("next");
     add(&next);
+    let plan = resolve(&next, yaml).unwrap();
+    assert_eq!(
+        json!(plan.paths),
+        json!([
+            {"path":real_path(&repo),"readonly":false},
+            {"path":real_path(&linked),"readonly":false},
+            {"path":real_path(&parent),"readonly":false}
+        ])
+    );
     fs::remove_dir_all(&linked).unwrap();
     let plan = resolve(&repo, "shared_paths: [~/workspace/trees/example/next:ro]\n").unwrap();
     assert_eq!(
